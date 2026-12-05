@@ -866,7 +866,7 @@ impl Pump {
         stamp_nanos: u64,
         override_naming: Option<(String, String)>,
     ) -> Result<()> {
-        let Some((encoding, bytes_per_pixel)) = ros_encoding(format) else {
+        let Some((encoding, bytes_per_pixel)) = ros_encoding(format, stream) else {
             // Publishing under a guessed encoding string silently corrupts every
             // reader, so an unmapped format is dropped and said out loud.
             anyhow::bail!(

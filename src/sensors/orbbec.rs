@@ -118,10 +118,13 @@ pub fn distortion_for(
 /// image encoding one-for-one. Anything absent here — MJPG, and the packed
 /// 12-bit Y12 whose rows are not a whole number of bytes per pixel — has no
 /// honest `sensor_msgs/Image` encoding, so it is refused rather than mislabelled.
-pub fn ros_encoding(ob_format: u32) -> Option<(&'static str, usize)> {
+/// The 330 series delivers depth as Y16 (millimetres), not Z16, so on the depth
+/// stream Y16 is depth too.
+pub fn ros_encoding(ob_format: u32, stream: StreamId) -> Option<(&'static str, usize)> {
     match ob_format {
         OB_FORMAT_YUYV => Some(("yuv422_yuy2", 2)),
         OB_FORMAT_Y8 => Some(("mono8", 1)),
+        OB_FORMAT_Y16 if stream == StreamId::Depth => Some(("16UC1", 2)),
         OB_FORMAT_Y16 => Some(("mono16", 2)),
         OB_FORMAT_Z16 => Some(("16UC1", 2)),
         OB_FORMAT_RGB => Some(("rgb8", 3)),
@@ -190,7 +193,8 @@ pub fn ob_stream_for(stream: StreamId) -> Option<i32> {
 /// packed buffer every downstream reader would have to unpack itself.
 pub fn ob_format_for(stream: StreamId) -> u32 {
     match stream {
-        StreamId::Depth => OB_FORMAT_Z16,
+        // Every 330-series depth profile is Y16; none offers Z16.
+        StreamId::Depth => OB_FORMAT_Y16,
         StreamId::Color => OB_FORMAT_RGB,
         StreamId::InfraLeft | StreamId::InfraRight => OB_FORMAT_Y8,
         StreamId::Imu | StreamId::PointCloud => OB_FORMAT_Y8,
@@ -410,13 +414,15 @@ mod tests {
 
     #[test]
     fn only_formats_we_can_name_correctly_are_accepted() {
-        assert_eq!(ros_encoding(OB_FORMAT_Z16), Some(("16UC1", 2)));
-        assert_eq!(ros_encoding(OB_FORMAT_Y8), Some(("mono8", 1)));
-        assert_eq!(ros_encoding(OB_FORMAT_RGB), Some(("rgb8", 3)));
+        assert_eq!(ros_encoding(OB_FORMAT_Z16, StreamId::Depth), Some(("16UC1", 2)));
+        assert_eq!(ros_encoding(OB_FORMAT_Y16, StreamId::Depth), Some(("16UC1", 2)));
+        assert_eq!(ros_encoding(OB_FORMAT_Y16, StreamId::InfraLeft), Some(("mono16", 2)));
+        assert_eq!(ros_encoding(OB_FORMAT_Y8, StreamId::InfraLeft), Some(("mono8", 1)));
+        assert_eq!(ros_encoding(OB_FORMAT_RGB, StreamId::Color), Some(("rgb8", 3)));
         // Packed 12-bit rows and JPEG have no honest raw-image encoding.
-        assert_eq!(ros_encoding(OB_FORMAT_Y12), None);
-        assert_eq!(ros_encoding(OB_FORMAT_MJPG), None);
-        assert_eq!(ros_encoding(255), None);
+        assert_eq!(ros_encoding(OB_FORMAT_Y12, StreamId::Color), None);
+        assert_eq!(ros_encoding(OB_FORMAT_MJPG, StreamId::Color), None);
+        assert_eq!(ros_encoding(255, StreamId::Color), None);
     }
 
     /// These are transcribed from `libobsensor/h/ObTypes.h` in OrbbecSDK
@@ -470,7 +476,7 @@ mod tests {
             StreamId::InfraRight,
         ] {
             assert!(
-                ros_encoding(ob_format_for(stream)).is_some(),
+                ros_encoding(ob_format_for(stream), stream).is_some(),
                 "{stream:?} is opened in a format with no ROS encoding"
             );
         }
