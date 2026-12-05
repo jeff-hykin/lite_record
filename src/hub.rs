@@ -941,7 +941,8 @@ impl Hub {
             .lock()
             .unwrap()
             .iter()
-            .filter(|(topic, counter)| topic.starts_with(prefix) && counter.stalled())
+            // CameraInfo goes out once per stream by design, so its silence is not a stall
+            .filter(|(topic, counter)| topic.starts_with(prefix) && !topic.ends_with("camera_info") && counter.stalled())
             .map(|(topic, _)| topic.clone())
             .collect();
         silent.sort();
