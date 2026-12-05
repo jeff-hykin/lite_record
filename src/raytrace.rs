@@ -175,8 +175,8 @@ fn sensor_origins(
             origins.push(None);
             continue;
         };
-        let (placement, root) = transforms.chain_to_root(&header.frame_id, stamp_seconds(&header, message.log_time));
-        origins.push((root == world_frame).then(|| placement.translation.map(|c| c as f32)));
+        let placement = transforms.chain_to(&header.frame_id, world_frame, stamp_seconds(&header, message.log_time));
+        origins.push(placement.map(|placement| placement.translation.map(|c| c as f32)));
     }
     Ok(origins)
 }
@@ -281,13 +281,12 @@ pub fn build(
         let cloud = crate::cdr::decode_point_cloud2(&message.data)
             .with_context(|| format!("message {} on {cloud_topic}", message.sequence))?;
         let stamp = stamp_seconds(&cloud.header, message.log_time);
-        let (placement, root) = transforms.chain_to_root(&cloud.header.frame_id, stamp);
         // A frame tf does not reach the world is a frame nothing can place, and
         // guessing is worse than leaving the scan out.
-        if root != world_frame {
+        let Some(placement) = transforms.chain_to(&cloud.header.frame_id, world_frame, stamp) else {
             unplaced += 1;
             continue;
-        }
+        };
         last_stamp_nanos = message.log_time;
         if let Some(gauge) = gauge {
             gauge.at(message.log_time);

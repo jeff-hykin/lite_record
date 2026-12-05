@@ -230,6 +230,23 @@ impl TfHistory {
 
     /// Walks `frame` up to the root of the tree at `stamp`, giving the pose of
     /// `frame` in that root and the root's name.
+    /// `frame` placed in `target`, which may sit anywhere up the chain rather
+    /// than only at its root (the handheld URDF puts world above odom).
+    pub(crate) fn chain_to(&self, frame: &str, target: &str, stamp: f64) -> Option<Pose> {
+        let mut pose = Pose::IDENTITY;
+        let mut cursor = frame.to_string();
+        let mut seen = HashSet::new();
+        while cursor != target {
+            if !seen.insert(cursor.clone()) {
+                return None;
+            }
+            let (parent, edge) = self.edge_at(&cursor, stamp)?;
+            pose = edge.then(&pose);
+            cursor = parent.to_string();
+        }
+        Some(pose)
+    }
+
     pub(crate) fn chain_to_root(&self, frame: &str, stamp: f64) -> (Pose, String) {
         let mut pose = Pose::IDENTITY;
         let mut cursor = frame.to_string();
