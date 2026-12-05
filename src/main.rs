@@ -230,6 +230,11 @@ struct PostProcessArgs {
     #[arg(long)]
     no_icp: bool,
 
+    /// With --loop-closure: metres of path each ICP candidate pair claims;
+    /// smaller tries more pairs. 0 tries every pair in reach.
+    #[arg(long, default_value_t = 2.0)]
+    closure_spacing: f64,
+
     /// Append a transform even when the recording already places that frame.
     ///
     /// Off by default, because appending cannot remove: writing a second value
@@ -312,6 +317,7 @@ fn post_process(args: &PostProcessArgs) -> Result<()> {
         tag_size,
         no_tags,
         no_icp,
+        closure_spacing,
         fix_static_tf, max_speed, no_deskew, deskew_only, allow_tf_conflict,
     } = args;
     let (recording, reclaim, no_odom, dry_run) = (recording.as_path(), *reclaim, *no_odom, *dry_run);
@@ -319,7 +325,7 @@ fn post_process(args: &PostProcessArgs) -> Result<()> {
     let deskew_only = *deskew_only;
     // Only read by the loop-closure stage, which a build without GTSAM lacks.
     #[cfg(not(feature = "loop-closure"))]
-    let _ = (tag_size, no_tags, no_icp);
+    let _ = (tag_size, no_tags, no_icp, closure_spacing);
     let urdf = load_urdf(urdf.as_deref())?;
 
     // Summary-only looks, so the step count is known before anything starts.
@@ -528,7 +534,7 @@ fn post_process(args: &PostProcessArgs) -> Result<()> {
                     let mut estimate = estimate;
                     let gauge = Gauge::new();
                     let opened = lite_record::topics::Recording::open(recording)?;
-                    let options = lite_record::loop_closure::Options { tag_size_m: *tag_size, tags: !*no_tags, icp: !*no_icp };
+                    let options = lite_record::loop_closure::Options { tag_size_m: *tag_size, tags: !*no_tags, icp: !*no_icp, closure_spacing_m: *closure_spacing };
                     let report = display.step("closing loops", span, &gauge, || {
                         lite_record::loop_closure::close_loops(&opened, &mut estimate, spool.as_mut(), &plan.tree, &options, &gauge)
                     })?;

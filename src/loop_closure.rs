@@ -38,12 +38,12 @@ pub struct Options {
     pub tags: bool,
     /// Whether to add ICP closures between revisited keyframes.
     pub icp: bool,
+    /// Metres of path each ICP candidate pair claims (icp_stitch's default is 2).
+    pub closure_spacing_m: f64,
 }
 
 /// The tag dictionary the rigs carry.
 const TAG_DICTIONARY: &str = "DICT_APRILTAG_36h11";
-/// icp_stitch's default: metres between keyframes considered for a closure.
-const CLOSURE_SPACING_M: f64 = 2.0;
 
 /// What the stage did, for the display.
 #[derive(Debug, Default)]
@@ -299,7 +299,7 @@ pub fn close_loops(
                 &keyframe_poses,
                 &keyframe_times,
                 &world_points,
-                CLOSURE_SPACING_M,
+                options.closure_spacing_m,
                 &tuning,
             )
             .map_err(anyhow::Error::msg)?;
