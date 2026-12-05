@@ -259,6 +259,11 @@ pub struct CameraConfig {
 
 impl CameraConfig {
     pub fn for_kind(kind: SensorKind) -> Self {
+        // The Gemini 335L's colour tops out at 1280x800, and 15 fps keeps the Pi from dropping frames at that size
+        let (width, height, frame_rate) = match kind {
+            SensorKind::Orbbec => (1280, 800, 15),
+            _ => (640, 480, 30),
+        };
         CameraConfig {
             enabled: false,
             naming: Naming::for_kind(kind),
@@ -267,9 +272,9 @@ impl CameraConfig {
             color: true,
             infrared: true,
             imu: true,
-            width: 640,
-            height: 480,
-            frame_rate: 30,
+            width,
+            height,
+            frame_rate,
             imu_rate: default_imu_rate(),
             // Off by default: the projector's speckle blankets the IR pair and
             // ruins stereo VO (grocery recording, 2026-09-09).
