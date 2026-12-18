@@ -91,6 +91,7 @@
 
     <link name="livox_link"/>
     <link name="camera_link"/>
+    <link name="orbbec_link"/>
 
     <!-- The Mid-360's own frames. lite_record publishes these as identity
          because the lidar reports no extrinsics of its own, so they have to be
@@ -229,6 +230,15 @@
         <parent link="handle_bar_link"/>
         <child link="camera_link"/>
         <origin xyz="0 -0.0725 -0.017269" rpy="-1.570796 0 3.141593"/>
+    </joint>
+
+    <!-- The Orbbec mounts in exactly the RealSense's place, and lite_record
+         publishes orbbec_link -> orbbec_depth_optical_frame as identity the
+         same way, so orbbec_link is camera_link. -->
+    <joint name="orbbec_joint" type="fixed">
+        <parent link="camera_link"/>
+        <child link="orbbec_link"/>
+        <origin xyz="0 0 0" rpy="0 0 0"/>
     </joint>
 
     <!-- The Mid-360 stands on the bolt seat, so its centre is half its 60 mm

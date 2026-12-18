@@ -75,6 +75,7 @@ opaque!(
     ob_config,
     ob_frame,
     ob_stream_profile,
+    ob_stream_profile_list,
     ob_filter,
     ob_error,
 );
@@ -234,6 +235,18 @@ extern "C" {
     ) -> *mut ob_frame;
 
     fn ob_delete_stream_profile(profile: *mut ob_stream_profile, error: *mut *mut ob_error);
+    fn ob_pipeline_get_stream_profile_list(
+        pipeline: *mut ob_pipeline,
+        sensor_type: c_int,
+        error: *mut *mut ob_error,
+    ) -> *mut ob_stream_profile_list;
+    fn ob_stream_profile_list_get_count(list: *mut ob_stream_profile_list, error: *mut *mut ob_error) -> u32;
+    fn ob_stream_profile_list_get_profile(
+        list: *mut ob_stream_profile_list,
+        index: c_int,
+        error: *mut *mut ob_error,
+    ) -> *mut ob_stream_profile;
+    fn ob_delete_stream_profile_list(list: *mut ob_stream_profile_list, error: *mut *mut ob_error);
     fn ob_video_stream_profile_get_intrinsic(
         profile: *mut ob_stream_profile,
         error: *mut *mut ob_error,
@@ -464,6 +477,18 @@ unsafe fn set_emitter(device: *mut ob_device, on: bool) -> Result<()> {
     Ok(())
 }
 
+/// `ob_sensor_type` of the sensor behind a stream.
+fn sensor_of_stream(stream: StreamId) -> Option<c_int> {
+    match stream {
+        StreamId::InfraLeft => Some(6),
+        StreamId::InfraRight => Some(7),
+        StreamId::Color => Some(2),
+        StreamId::Depth => Some(3),
+        StreamId::Imu => Some(5),
+        _ => None,
+    }
+}
+
 /// The stream a frame type belongs to, or `None` for anything we do not publish.
 fn stream_of_frame(frame_type: c_int) -> Option<StreamId> {
     [
@@ -668,8 +693,14 @@ impl OrbbecBackend {
             ob_delete_frame,
         )
         .context("the camera started but delivered no frames")?;
+        let mut wanted = self.config.streams();
+        if !publish_imu {
+            wanted.retain(|stream| *stream != StreamId::Imu);
+        }
         let transforms = body_extrinsics(
             first.pointer(),
+            pipeline.pointer(),
+            &wanted,
             &self.config.naming,
             crate::record::now_nanos(),
         )?;
@@ -1007,9 +1038,11 @@ impl Pump {
 /// `/tf_static`, read off the frames of one frameset.
 ///
 /// # Safety
-/// `frameset` must be a live frameset.
+/// `frameset` must be a live frameset and `pipeline` the started pipeline it came from.
 unsafe fn body_extrinsics(
     frameset: *mut ob_frame,
+    pipeline: *mut ob_pipeline,
+    wanted: &[StreamId],
     naming: &super::super::Naming,
     stamp_nanos: u64,
 ) -> Result<Vec<TransformStamped>> {
@@ -1055,6 +1088,28 @@ unsafe fn body_extrinsics(
     let Some(depth_profile) = depth_profile else {
         return Ok(Vec::new());
     };
+
+    // A first frameset often carries only depth (colour and the gyro arrive in
+    // their own), so a wanted stream it lacks takes its extrinsic from any
+    // profile of its sensor: extrinsics belong to the sensor, not the profile.
+    for stream in wanted {
+        if *stream == StreamId::Depth || others.iter().any(|(seen, _)| seen == stream) {
+            continue;
+        }
+        let Some(sensor) = sensor_of_stream(*stream) else { continue };
+        let list = Owned::new(
+            ob!("listing a sensor's profiles", ob_pipeline_get_stream_profile_list(pipeline, sensor)),
+            ob_delete_stream_profile_list,
+        )?;
+        if ob!("counting a sensor's profiles", ob_stream_profile_list_get_count(list.pointer())) == 0 {
+            continue;
+        }
+        let profile = Owned::new(
+            ob!("reading a sensor's profile", ob_stream_profile_list_get_profile(list.pointer(), 0)),
+            ob_delete_stream_profile,
+        )?;
+        others.push((*stream, profile));
+    }
 
     let mut extrinsics = Vec::new();
     for (stream, profile) in &others {
