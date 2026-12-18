@@ -519,10 +519,20 @@
                     # depthai ships no .pc file, only a CMake config, so it is
                     # found through `DEPTHAI_DIR` rather than the `sdkLibraries`
                     # pkg-config path every other SDK here uses.
+
+                    # What DimOS Desktop runs (`nix build .#dimosApp`): a bin/dimos-app-server, started with DIMOS_APP.
+                    # A symlink rather than a wrapper script, so a cross build needs no shell for the target.
+                    dimosAppFor = server: pkgs.runCommand "lite-record-dimos-app" { } ''
+                        mkdir -p $out/bin
+                        ln -s ${server}/bin/lite_record $out/bin/dimos-app-server
+                    '';
                 in
                 {
                     lite_record = nativeC2N;
                     default = nativeC2N;
+                    dimosApp = dimosAppFor nativeC2N;
+                    # The Pi's: cross-built here, copied into the app's ./result there (nothing builds on the Pi).
+                    dimosApp-linux-arm64 = dimosAppFor linuxArm64C2N;
 
                     linux-x86 = linuxX86C2N;
                     linux-x86-musl = linuxX86MuslC2N;

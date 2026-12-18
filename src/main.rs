@@ -20,13 +20,13 @@ struct Args {
     port: u16,
 
     /// Defaults to every interface so a phone on the same wifi can reach it.
-    /// The UI exposes a shell, so see the README before leaving this open.
     #[arg(long, global = true, default_value = "0.0.0.0")]
     bind: IpAddr,
 
-    /// Where mcap recordings are written and listed from.
-    #[arg(long, global = true, default_value = "recordings")]
-    record_dir: PathBuf,
+    /// Where mcap recordings are written and listed from. Without it, the saved
+    /// settings say (`recordings`, beside the settings file, on a fresh install).
+    #[arg(long, global = true)]
+    record_dir: Option<PathBuf>,
 
     /// Where settings are persisted, so a reboot keeps the rig's naming,
     /// URDF and per-sensor configuration.
@@ -742,16 +742,88 @@ fn sensor_named(name: &str) -> Result<SensorKind> {
     }
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+/// What DimOS Desktop hands an app's server: one JSON env var (its docs/apps.md, "dimos-app-server").
+/// Unknown fields are ignored, and `secrets` is never read here.
+#[derive(serde::Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct DesktopApp {
+    /// The unix socket to serve HTTP on, in place of --port.
+    socket: Option<PathBuf>,
+    /// The app's own folder, which an update doesn't replace: the settings live here.
+    data_dir: Option<PathBuf>,
+}
+
+fn desktop_app() -> Option<DesktopApp> {
+    let text = std::env::var("DIMOS_APP").ok()?;
+    match serde_json::from_str(&text) {
+        Ok(app) => Some(app),
+        Err(error) => {
+            eprintln!("ignoring DIMOS_APP: {error}");
+            None
+        }
+    }
+}
+
+/// The priority the old systemd unit gave the recorder (Nice=-10), so a capture thread isn't starved while the
+/// Pi is busy. Lowering nice needs CAP_SYS_NICE or a RLIMIT_NICE that allows it (`LimitNICE=` on the service
+/// manager); without either the recorder runs at normal priority and says so.
+const RECORDER_NICE: libc::c_int = -10;
+
+/// Runs before any thread starts: on Linux both priorities are per thread, and new threads inherit them.
+#[cfg(unix)]
+fn raise_priority() {
+    // SAFETY: plain syscalls on this process, with no pointers.
+    unsafe {
+        if libc::setpriority(libc::PRIO_PROCESS, 0, RECORDER_NICE) != 0 {
+            eprintln!(
+                "warning: normal CPU priority (nice {RECORDER_NICE} refused: {})",
+                std::io::Error::last_os_error()
+            );
+        }
+        // best-effort I/O at its highest level, as the unit's IOSchedulingPriority=0 did (no privilege needed)
+        #[cfg(target_os = "linux")]
+        {
+            const IOPRIO_WHO_PROCESS: libc::c_long = 1;
+            const IOPRIO_CLASS_BEST_EFFORT: libc::c_long = 2;
+            const IOPRIO_CLASS_SHIFT: libc::c_long = 13;
+            let best_effort_highest = IOPRIO_CLASS_BEST_EFFORT << IOPRIO_CLASS_SHIFT;
+            if libc::syscall(libc::SYS_ioprio_set, IOPRIO_WHO_PROCESS, 0, best_effort_highest) != 0 {
+                eprintln!("warning: normal I/O priority ({})", std::io::Error::last_os_error());
+            }
+        }
+    }
+}
+
+fn main() -> Result<()> {
     let args = Args::parse();
-    let record_dir = absolute(&args.record_dir);
-    let settings_file = absolute(
-        &args
-            .settings_file
-            .clone()
-            .unwrap_or_else(default_settings_file),
-    );
+    #[cfg(unix)]
+    if args.command.is_none() {
+        raise_priority();
+    }
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .context("starting the async runtime")?
+        .block_on(run(args))
+}
+
+async fn run(args: Args) -> Result<()> {
+    let desktop = desktop_app();
+    let data_dir = desktop.as_ref().and_then(|app| app.data_dir.clone());
+    let settings_file = absolute(&args.settings_file.clone().unwrap_or_else(|| match &data_dir {
+        Some(dir) => dir.join("settings.json"),
+        None => default_settings_file(),
+    }));
+    // The flag wins over the saved directory; a relative saved one (a fresh install's `recordings`) sits beside
+    // the settings file.
+    let saved = Hub::load_settings(&settings_file);
+    let record_dir = match &args.record_dir {
+        Some(dir) => absolute(dir),
+        None if saved.record_dir.is_relative() => {
+            settings_file.parent().unwrap_or(Path::new("/")).join(&saved.record_dir)
+        }
+        None => saved.record_dir.clone(),
+    };
 
     match args.command {
         Some(Command::SurviveReboot) => {
@@ -780,15 +852,17 @@ async fn main() -> Result<()> {
         None => {}
     }
 
-    // The saved file wins on everything except the recording directory, which
-    // the command line is allowed to override for a one-off run onto a USB drive.
-    let settings = Settings {
-        record_dir,
-        ..Hub::load_settings(&settings_file)
+    // Flags win over the saved settings; Desktop starts the server with none.
+    let engage = if args.engage.is_empty() { saved.engage.clone() } else { args.engage.clone() };
+    let button_pin = args.button.or(saved.button);
+    let led = match &args.led {
+        Some(led) => Some(led.clone()),
+        None => saved.led.as_deref().map(str::parse::<Led>).transpose().map_err(anyhow::Error::msg)?,
     };
+    let settings = Settings { record_dir, ..saved };
     let hub = Hub::new(settings, settings_file);
 
-    for name in &args.engage {
+    for name in &engage {
         let kind = sensor_named(name)?;
         if let Err(error) = hub.engage(kind) {
             eprintln!("could not engage {}: {error:#}", kind.as_str());
@@ -797,8 +871,8 @@ async fn main() -> Result<()> {
 
     // Not fatal: a wrong pin or a missing permission would otherwise make
     // the service crash-loop and take the recorder down with it.
-    if let Some(pin) = args.button {
-        let config = button::ButtonConfig { pin, led: args.led.clone() };
+    if let Some(pin) = button_pin {
+        let config = button::ButtonConfig { pin, led };
         match button::spawn(Arc::clone(&hub), &config) {
             Ok(()) => println!(
                 "  record button on GPIO{pin}{}",
@@ -809,28 +883,41 @@ async fn main() -> Result<()> {
     }
 
     let state = web::AppState::new(Arc::clone(&hub));
-    let address = SocketAddr::new(args.bind, args.port);
-    let listener = tokio::net::TcpListener::bind(address)
-        .await
-        .with_context(|| format!("binding {address}"))?;
-    println!("lite_record on http://{}:{}", local_address(), args.port);
-    println!("  recordings -> {}", hub.settings().record_dir.display());
-
     // An mcap left unfinalised has no index and no summary, so every reader
     // rejects it. Closing the recorder on the way out is what makes ctrl-c,
-    // and a `systemctl restart` (SIGTERM), safe for a recording in progress.
+    // and a service manager's SIGTERM, safe for a recording in progress.
     // The recorder is closed before the server winds down rather than after:
     // a phone left on the page holds a websocket open, and a graceful server
-    // shutdown waits on that until systemd loses patience and kills us.
-    let serving = axum::serve(listener, web::router(state))
-        .with_graceful_shutdown({
-            let hub = Arc::clone(&hub);
-            async move {
-                termination().await;
-                hub.shutdown();
-            }
-        })
-        .await;
+    // shutdown waits on that until the service manager loses patience and kills us.
+    let shutdown = {
+        let hub = Arc::clone(&hub);
+        async move {
+            termination().await;
+            hub.shutdown();
+        }
+    };
+    let serving = match desktop.and_then(|app| app.socket) {
+        #[cfg(unix)]
+        Some(socket) => {
+            let _ = std::fs::remove_file(&socket);
+            let listener = tokio::net::UnixListener::bind(&socket)
+                .with_context(|| format!("binding {}", socket.display()))?;
+            println!("lite_record on {} (DimOS Desktop)", socket.display());
+            println!("  recordings -> {}", hub.settings().record_dir.display());
+            axum::serve(listener, web::router(state)).with_graceful_shutdown(shutdown).await
+        }
+        #[cfg(not(unix))]
+        Some(_) => anyhow::bail!("DIMOS_APP's socket needs a unix system"),
+        None => {
+            let address = SocketAddr::new(args.bind, args.port);
+            let listener = tokio::net::TcpListener::bind(address)
+                .await
+                .with_context(|| format!("binding {address}"))?;
+            println!("lite_record on http://{}:{}", local_address(), args.port);
+            println!("  recordings -> {}", hub.settings().record_dir.display());
+            axum::serve(listener, web::router(state)).with_graceful_shutdown(shutdown).await
+        }
+    };
     hub.shutdown();
     serving?;
     Ok(())

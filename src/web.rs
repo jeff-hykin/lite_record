@@ -19,7 +19,6 @@ use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::access::{self, Access};
 use crate::convert;
 use crate::hub::{Hub, Settings};
 use crate::privileged::{self, Secret};
@@ -78,49 +77,20 @@ pub struct AppState {
     password: Arc<Mutex<Secret>>,
     conversion: Arc<Mutex<Option<Conversion>>>,
     transfer: Arc<Mutex<Option<Move>>>,
-    /// The password guarding the system commands. Nothing to do with the sudo
-    /// password above: that one is a credential this program *uses*, this one
-    /// decides who may ask it to.
-    access: Arc<Mutex<Access>>,
 }
 
 impl AppState {
     pub fn new(hub: Arc<Hub>) -> Self {
-        // Beside the settings, because the two are the same kind of thing: state
-        // this install keeps across restarts.
-        let access = hub.settings_file().with_file_name("lite_record_access.json");
         AppState {
             hub,
             password: Arc::new(Mutex::new(Secret::default())),
             conversion: Arc::new(Mutex::new(None)),
             transfer: Arc::new(Mutex::new(None)),
-            access: Arc::new(Mutex::new(Access::load(&access))),
         }
     }
 
     fn password(&self) -> Secret {
         self.password.lock().unwrap().clone()
-    }
-
-    /// Whether this request may run a system command. Returns the 401 to send
-    /// back if not, so a handler is one `if let` away from being guarded.
-    fn refuse_unless_allowed(&self, headers: &axum::http::HeaderMap) -> Option<Response> {
-        let offered = headers
-            .get(access::HEADER)
-            .and_then(|value| value.to_str().ok());
-        if self.access.lock().unwrap().allows(offered) {
-            return None;
-        }
-        Some(
-            (
-                StatusCode::UNAUTHORIZED,
-                axum::Json(json!({
-                    "error": "this needs the operator password",
-                    "password_required": true,
-                })),
-            )
-                .into_response(),
-        )
     }
 }
 
@@ -129,6 +99,7 @@ pub fn router(state: AppState) -> Router {
         .route("/", get(index))
         .route("/app.js", get(script))
         .route("/style.css", get(stylesheet))
+        .route("/theme.css", get(desktop_theme))
         .route("/vendor/three.module.min.js", get(three_module))
         .route("/vendor/OrbitControls.js", get(orbit_controls))
         .route("/vendor/three.core.min.js", get(three_core))
@@ -156,8 +127,6 @@ pub fn router(state: AppState) -> Router {
         .route("/api/urdf", get(get_urdf).put(put_urdf))
         .route("/api/urdf/inspect", post(inspect_urdf))
         .route("/api/password", post(set_password))
-        .route("/api/access", get(access_state).post(set_access))
-        .route("/api/terminal", post(terminal))
         .route("/api/usb/mount", post(mount_usb))
         .route("/api/network/mid360", post(configure_lidar_network))
         .route("/ws/monitor", get(monitor_socket))
@@ -238,6 +207,16 @@ async fn stylesheet() -> Response {
         .into_response()
 }
 
+/// A copy of Desktop's theme for a run without Desktop, where the page's `../../theme.css` lands here. Under
+/// Desktop that path is Desktop's own and never reaches this server.
+async fn desktop_theme() -> Response {
+    (
+        [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+        include_str!("../assets/desktop_theme.css"),
+    )
+        .into_response()
+}
+
 fn bad_request(error: impl std::fmt::Display) -> Response {
     (
         StatusCode::BAD_REQUEST,
@@ -285,7 +264,6 @@ fn status_payload(state: &AppState) -> serde_json::Value {
         "removable_mounts": privileged::likely_removable_mounts(),
         "is_root": privileged::is_root(),
         "has_password": !state.password().is_empty(),
-        "password_required": state.access.lock().unwrap().is_set(),
     })
 }
 
@@ -962,79 +940,10 @@ struct PasswordBody {
 /// echoes nothing back but a boolean.
 async fn set_password(
     State(state): State<AppState>,
-    headers_in: axum::http::HeaderMap,
     axum::Json(body): axum::Json<PasswordBody>,
 ) -> Response {
-    if let Some(refusal) = state.refuse_unless_allowed(&headers_in) {
-        return refusal;
-    }
     *state.password.lock().unwrap() = Secret::new(body.password);
     axum::Json(json!({ "has_password": !state.password().is_empty() })).into_response()
-}
-
-#[derive(Deserialize)]
-struct AccessBody {
-    #[serde(default)]
-    current: Option<String>,
-    #[serde(default)]
-    next: Option<String>,
-}
-
-/// Sets, changes or removes the operator password. Sending no `next` removes it.
-///
-/// The first password can be set without one, which is the only way to set the
-/// first one; every change after that needs the password in force.
-async fn set_access(
-    State(state): State<AppState>,
-    axum::Json(body): axum::Json<AccessBody>,
-) -> Response {
-    let mut access = state.access.lock().unwrap();
-    let outcome = match body.next.as_deref().filter(|next| !next.is_empty()) {
-        Some(next) => access.set(body.current.as_deref(), next),
-        None => access.clear(body.current.as_deref()),
-    };
-    match outcome {
-        Ok(()) => axum::Json(json!({ "password_required": access.is_set() })).into_response(),
-        Err(error) => bad_request(format!("{error:#}")),
-    }
-}
-
-/// Whether a password is set, and whether the one this browser cached is still
-/// the right one — which is how a page decides to ask for it before the operator
-/// presses something and gets a 401.
-async fn access_state(State(state): State<AppState>, headers_in: axum::http::HeaderMap) -> Response {
-    let access = state.access.lock().unwrap();
-    let offered = headers_in
-        .get(access::HEADER)
-        .and_then(|value| value.to_str().ok());
-    axum::Json(json!({
-        "password_required": access.is_set(),
-        "allowed": access.allows(offered),
-    }))
-    .into_response()
-}
-
-#[derive(Deserialize)]
-struct TerminalBody {
-    line: String,
-    #[serde(default)]
-    as_root: bool,
-}
-
-async fn terminal(
-    State(state): State<AppState>,
-    headers_in: axum::http::HeaderMap,
-    axum::Json(body): axum::Json<TerminalBody>,
-) -> Response {
-    if let Some(refusal) = state.refuse_unless_allowed(&headers_in) {
-        return refusal;
-    }
-    let planned = privileged::terminal_plan(&body.line, body.as_root);
-    let password = state.password();
-    match privileged::run(&planned, Some(&password)).await {
-        Ok(result) => axum::Json(result).into_response(),
-        Err(error) => bad_request(format!("{error:#}")),
-    }
 }
 
 /// Runs a whole plan, stopping at the first fatal failure but carrying on past
@@ -1072,10 +981,7 @@ async fn run_plan(plan: &[privileged::Planned], password: &Secret) -> serde_json
     json!({ "steps": transcript, "failed": failed })
 }
 
-async fn mount_usb(State(state): State<AppState>, headers_in: axum::http::HeaderMap) -> Response {
-    if let Some(refusal) = state.refuse_unless_allowed(&headers_in) {
-        return refusal;
-    }
+async fn mount_usb(State(state): State<AppState>) -> Response {
     let password = state.password();
     let listing = privileged::terminal_plan("lsblk -o NAME,SIZE,FSTYPE,MOUNTPOINT,LABEL,TRAN -J", false);
     let found = match privileged::run(&listing, None).await {
@@ -1109,12 +1015,8 @@ struct NetworkBody {
 
 async fn configure_lidar_network(
     State(state): State<AppState>,
-    headers_in: axum::http::HeaderMap,
     axum::Json(body): axum::Json<NetworkBody>,
 ) -> Response {
-    if let Some(refusal) = state.refuse_unless_allowed(&headers_in) {
-        return refusal;
-    }
     let settings = state.hub.settings();
     let host_address = body
         .host_address

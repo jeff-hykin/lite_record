@@ -1,0 +1,181 @@
+# the app's contract with DimOS Desktop: https://github.com/dimensionalOS/dimos-desktop-releases/blob/main/docs/apps.md
+# lite_record needs no dimos: its server (bin/dimos-app-server, the lite_record binary) drives the sensors itself.
+title: Lite Record
+version: "0.2.0"
+spec-version: v1.11
+theme: 2
+uses:
+    "@desktop-gateway":
+        env:
+            DIMOS_APP.socket: the unix socket the recorder serves its page and API on (--port stands in outside Desktop)
+            DIMOS_APP.dataDir: where the settings live (settings.json), since an update replaces the checkout
+provides:
+    openapi: 3.1.0
+    info:
+        title: Lite Record
+        version: 1.0.0
+        description: >-
+            A handheld sensor recorder: RealSense, Orbbec and OAK-D cameras, a Livox Mid-360 lidar and a GPS, recorded
+            into one mcap file on this machine
+        x-when: you need to record sensor data with the handheld rig, or find, rename or post-process its recordings
+    x-private: # only this app's own page calls these
+        - app.js
+        - style.css
+        - vendor/*
+        - healthz
+        - ws/*
+        - api/move
+        - api/convert
+        - api/storage/*
+        - api/recordings/{name}/download
+        - api/recordings/{name}/move
+        - api/recordings/{name}/copy
+        - api/urdf
+        - api/urdf/inspect
+        - api/password
+        - api/usb/mount
+        - api/network/mid360
+        - api/gps/track
+    paths:
+        /api/status:
+            get:
+                description: >-
+                    The recorder's state. Takes nothing; answers JSON: recording ({active, path, seconds, bytes, messages,
+                    dropped, topics: per-topic counts}), sensors (each one's engaged state and errors), the settings in
+                    force, and the preview topics
+                x-when: you need to know whether it is recording, which sensors are working, or how much it dropped
+                x-dimos-role: context
+        /api/settings:
+            put:
+                description: >-
+                    Change settings. Body: a JSON object with only the keys to change (merged over the settings in force,
+                    nested objects key by key), e.g. {"orbbec": {"fps": 15}} or {"engage": ["livox", "orbbec", "gps"]}.
+                    Answers the same JSON as GET api/status; a setting the rig can't take gets 400 {error}
+                x-when: you need to change a camera's resolution or rate, the recording directory, or what starts at boot
+        /api/record/start:
+            post:
+                description: >-
+                    Start a recording of every engaged sensor into a new mcap in the recording directory. Body (optional):
+                    JSON {"name": "..."} for the file's name. Answers the recording's status; 400 {error} if one is already
+                    running or nothing is engaged
+                x-when: you need to start recording
+        /api/record/stop:
+            post:
+                description: Stop the recording and finalise its mcap (index and summary). Takes nothing; answers the final status
+                x-when: you need to stop the recording
+        /api/sensors/{kind}/{action}:
+            post:
+                description: >-
+                    Open or close one sensor. kind: realsense, orbbec, oakd, livox or gps. action: engage (open it),
+                    restart (close and reopen a wedged one) or disengage (release it). Answers every sensor's status
+                x-when: you need to turn a sensor on or off, or restart one that stopped sending
+                parameters:
+                    - { name: kind, in: path, required: true, description: "realsense, orbbec, oakd, livox or gps", schema: { type: string } }
+                    - { name: action, in: path, required: true, description: "engage, restart or disengage", schema: { type: string } }
+        /api/recordings:
+            get:
+                description: Every recording in the recording directory. Takes nothing; answers a JSON list of {name, bytes, modified, ...}
+                x-when: you need the list of recordings
+        /api/recordings/{name}:
+            delete:
+                description: Delete the recording called name (a file name from api/recordings). Refused while it is being recorded
+                x-when: the person asked you to delete a recording
+                parameters:
+                    - { name: name, in: path, required: true, description: the recording's file name, schema: { type: string } }
+        /api/recordings/{name}/summary:
+            get:
+                description: What a recording holds. name is its file name; answers JSON with its duration, topics, message counts and rates
+                x-when: you need to know what a recording contains or how long it is
+                parameters:
+                    - { name: name, in: path, required: true, description: the recording's file name, schema: { type: string } }
+        /api/recordings/{name}/rename:
+            post:
+                description: 'Rename a recording. name is its current file name; body: JSON {"name": "new name"}'
+                x-when: you need to rename a recording
+                parameters:
+                    - { name: name, in: path, required: true, description: the recording's current file name, schema: { type: string } }
+        /api/recordings/{name}/convert:
+            post:
+                description: >-
+                    Post-process a recording in place (images into formats Foxglove and rerun decode, and the other
+                    post_process steps). Query reclaim=true frees each source chunk once its replacement is verified
+                    (destroys the original as it goes). Answers when it starts; GET api/convert follows it
+                x-when: you need a recording made viewable in Foxglove or rerun
+                parameters:
+                    - { name: name, in: path, required: true, description: the recording's file name, schema: { type: string } }
+                    - { name: reclaim, in: query, required: false, description: free the source as it goes (true or false), schema: { type: boolean } }
+frontend:
+    css:
+        --dim-inset-top: keeps the title bar clear of the screen's top edge
+        --dim-inset-bottom: keeps the sheet, toast and page end above Desktop's dock
+        --dim-inset-left: keeps the page clear of a phone's side edge
+        --dim-inset-right: keeps the page clear of a phone's side edge
+        --dimos-desktop--icon--primary: the icon's glyph
+        --dimos-desktop--icon--secondary: the icon's glyph highlight
+        --dimos-desktop--primary--bg--page: page background, knob cut-outs, map marker outline
+        --dimos-desktop--primary--bg--panel: sticky table header
+        --dimos-desktop--primary--bg--raised: sheet, toast, map button hover
+        --dimos-desktop--primary--bg--input: text, number and select inputs
+        --dimos-desktop--primary--fg--normal: body text, top of the lidar height colours
+        --dimos-desktop--primary--fg--muted: hints, labels, captions, URDF lines
+        --dimos-desktop--primary--fg--placeholder: input placeholders
+        --dimos-desktop--primary--fg--value: stat and chart numbers
+        --dimos-desktop--primary--fg--accent: main buttons, selected tab, switches, links, map position, URDF boxes
+        --dimos-desktop--primary--fg--ok: connected dot, good pills, recording state
+        --dimos-desktop--primary--fg--warn: warnings, URDF problems, slow transfer
+        --dimos-desktop--primary--fg--danger: record button and clock, errors, dropped counts, delete
+        --dimos-desktop--primary--fg--cold: lidar height colours (floor)
+        --dimos-desktop--primary--fg--warm: lidar height colours (head height)
+        --dimos-desktop--solid--fg--normal: text on filled buttons, switch knob when on
+        --dimos-desktop--solid--bg--hover: main button hover
+        --dimos-desktop--overlay--card: cards, secondary buttons, map controls
+        --dimos-desktop--overlay--glass: sticky title and tab bar
+        --dimos-desktop--overlay--scrim: behind the sheet
+        --dimos-desktop--effect--blur: title bar backdrop
+        --dimos-desktop--effect--shadow: cards, map controls
+        --dimos-desktop--effect--shadow-lg: sheet, toast
+        --dimos-desktop--effect--radius-sm: warning and notice strips
+        --dimos-desktop--effect--radius-md: inputs, buttons, lists, frames
+        --dimos-desktop--effect--radius-lg: cards, toast
+        --dimos-desktop--effect--radius-xl: sheet
+        --dimos-desktop--effect--radius-pill: pills, switches, core bars
+        --dimos-desktop--effect--radius-round: connection dot
+        --dimos-desktop--line--normal: card, input and list borders
+        --dimos-desktop--line--hair: row dividers, frame edges
+        --dimos-desktop--line--strong: input hover, switch track edge, toast
+        --dimos-desktop--line--focus: focused input or button
+        --dimos-desktop--line--accent: notice border
+        --dimos-desktop--line--ok: good pill border
+        --dimos-desktop--line--warn: warning border
+        --dimos-desktop--line--danger: bad pill, delete button, error toast border
+        --dimos-desktop--state--hover: row and button hover
+        --dimos-desktop--state--ring: focus ring
+        --dimos-desktop--tint--bg--selected: selected tab, pressed rows, text selection
+        --dimos-desktop--tint--bg--accent: notice background
+        --dimos-desktop--control--track: switch and core bar tracks
+        --dimos-desktop--control--off: switch knob when off
+        --dimos-desktop--font--body: UI text
+        --dimos-desktop--font--mono: data (paths, topics, numbers), micro-labels, tabs
+        --dimos-desktop--heading--font: app and card titles
+        --dimos-desktop--heading--color: app, card and sheet titles
+        --dimos-desktop--heading--shadow: heading glow
+        --dimos-desktop--text--display-case: app title case
+        --dimos-desktop--text--display-track: app title letter spacing
+        --dimos-desktop--text--label-case: label and tab case
+        --dimos-desktop--text--label-track: label and tab letter spacing
+        --dimos-desktop--text--button-track: button letter spacing
+        --dimos-desktop--text--chip-case: pill case
+        --dimos-desktop--text--chip-track: pill letter spacing
+        --dimos-desktop--mode--dark: tinted main buttons and darkened map tiles in dark skins; the icon's shading
+        --dimos-desktop--view--bg: preview, lidar, URDF, map and chart backgrounds
+        --dimos-desktop--view--grid: 3D minor grid lines
+        --dimos-desktop--view--grid-major: 3D major grid lines
+        --dimos-desktop--robot--axis-x: lidar view x axis
+        --dimos-desktop--robot--axis-y: lidar view y axis
+        --dimos-desktop--robot--axis-z: lidar view z axis
+        --dimos-desktop--robot--path: GPS track line
+        --dimos-desktop--chart--1: CPU chart
+        --dimos-desktop--chart--3: memory chart
+        --dimos-desktop--chart--4: temperature chart
+        --dimos-desktop--terminal--bg: command output box (USB mount, lidar network)
+        --dimos-desktop--terminal--fg: command output box text

@@ -82,6 +82,12 @@ pub struct Settings {
     /// handheld rig's, so a fresh install records a complete tf tree.
     #[serde(default = "default_urdf_xml")]
     pub urdf_xml: Option<String>,
+    /// Sensors opened at startup, for a launch with no flags (Desktop's); `--engage` overrides it.
+    pub engage: Vec<String>,
+    /// The record button's GPIO (BCM number); `--button` overrides it.
+    pub button: Option<u32>,
+    /// The light that is on while recording (`ACT`, `gpio:<pin>`); `--led` overrides it.
+    pub led: Option<String>,
 }
 
 impl Default for Settings {
@@ -101,6 +107,9 @@ impl Default for Settings {
             preview_quality: 60,
             preview_max_width: 640,
             urdf_xml: default_urdf_xml(),
+            engage: Vec::new(),
+            button: None,
+            led: None,
         }
     }
 }

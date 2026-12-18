@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="5.5 5.5 53 53" width="64" height="64" role="img" aria-label="Lite Record">
+  <!-- dimOS app icon set v7 (dimos-desktop app icon): neon gradient glyph with a soft bloom, the logo's scan lines and a white-hot core; colors from the theme's icon primary, icon secondary and dark-mode variables -->
+  <defs>
+    <filter id="lite-record-bloom" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="2"/></filter>
+    <linearGradient id="lite-record-a" gradientUnits="userSpaceOnUse" x1="0" y1="14" x2="0" y2="50"><stop offset="0" stop-color="#ffa0c8" style="stop-color: var(--dimos-desktop--icon--secondary, #ffa0c8)"/><stop offset="1" stop-color="#ff2d55" style="stop-color: color-mix(in oklab, var(--dimos-desktop--icon--primary, #ff2d55) calc(60% + 40% * var(--dimos-desktop--mode--dark, 1)), #000)"/></linearGradient>
+    <g id="lite-record-glyph" fill="url(#lite-record-a)">
+      <circle cx="32" cy="32" r="17" fill="none" stroke="url(#lite-record-a)" stroke-width="5"/><circle cx="32" cy="32" r="8" fill="url(#lite-record-a)"/>
+    </g>
+    <linearGradient id="lite-record-scanrow" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff"/><stop offset=".25" stop-color="#e2e2e2"/><stop offset=".5" stop-color="#c2c2c2"/><stop offset=".75" stop-color="#e2e2e2"/><stop offset="1" stop-color="#fff"/></linearGradient>
+    <pattern id="lite-record-scan" width="64" height="3.6" patternUnits="userSpaceOnUse"><rect width="64" height="3.6" fill="url(#lite-record-scanrow)"/></pattern>
+    <mask id="lite-record-scanlines" maskUnits="userSpaceOnUse" x="-16" y="-16" width="96" height="96"><rect x="-16" y="-16" width="96" height="96" fill="url(#lite-record-scan)"/></mask>
+    <filter id="lite-record-core" x="-20%" y="-20%" width="140%" height="140%"><feMorphology in="SourceAlpha" operator="erode" radius="0.9" result="e"/><feGaussianBlur in="e" stdDeviation="0.45" result="eb"/><feFlood flood-color="#fffaf0" flood-opacity=".24" style="flood-opacity: calc(0.08 + 0.16 * var(--dimos-desktop--mode--dark, 1))"/><feComposite in2="eb" operator="in" result="c"/><feMerge><feMergeNode in="SourceGraphic"/><feMergeNode in="c"/></feMerge></filter>
+  </defs>
+  <g transform="translate(32 32) scale(1.12) translate(-32 -32)">
+    <use href="#lite-record-glyph" filter="url(#lite-record-bloom)" opacity=".6" style="opacity: calc(0.35 + 0.25 * var(--dimos-desktop--mode--dark, 1))"/>
+    <g mask="url(#lite-record-scanlines)"><use href="#lite-record-glyph" filter="url(#lite-record-core)"/></g>
+  </g>
+</svg>
