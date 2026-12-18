@@ -34,7 +34,7 @@ pub fn install(arguments: &[String], working_directory: &Path) -> Result<()> {
 /// A `/nix/store` path pins one exact build forever, so a later
 /// `nix profile upgrade` would leave the service running the old binary. The
 /// profile symlink follows upgrades, so prefer it when it points at us.
-fn binary_path() -> Result<PathBuf> {
+pub(crate) fn binary_path() -> Result<PathBuf> {
     let executable = std::env::current_exe().context("locating the running binary")?;
     if executable.starts_with("/nix/store") {
         if let Some(home) = std::env::var_os("HOME") {
@@ -63,7 +63,7 @@ fn is_root() -> bool {
 }
 
 /// Runs a step that needs root, prompting through sudo unless we already are.
-fn privileged(program: &str, arguments: &[&str]) -> Result<()> {
+pub(crate) fn privileged(program: &str, arguments: &[&str]) -> Result<()> {
     let mut command = if is_root() {
         Command::new(program)
     } else {
@@ -84,7 +84,7 @@ fn privileged(program: &str, arguments: &[&str]) -> Result<()> {
 
 /// Writes a root-owned file by staging it in the user's temp directory first,
 /// so the whole operation needs exactly one privileged primitive.
-fn write_privileged(destination: &str, contents: &str) -> Result<()> {
+pub(crate) fn write_privileged(destination: &str, contents: &str) -> Result<()> {
     let staged = std::env::temp_dir().join("lite_record_service_staging");
     std::fs::write(&staged, contents).context("staging the service file")?;
     let staged = staged.to_string_lossy().into_owned();
@@ -94,7 +94,7 @@ fn write_privileged(destination: &str, contents: &str) -> Result<()> {
 }
 
 /// systemd splits `ExecStart` on whitespace unless the argument is quoted.
-fn systemd_quote(value: &str) -> String {
+pub(crate) fn systemd_quote(value: &str) -> String {
     format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
 }
 

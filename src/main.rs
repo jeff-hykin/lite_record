@@ -3,7 +3,7 @@ use clap::{Parser, Subcommand};
 use lite_record::hub::{Hub, Settings};
 use lite_record::sensors::SensorKind;
 use lite_record::button::{self, Led};
-use lite_record::{convert, heatmap, network, service, video, web};
+use lite_record::{convert, handshake, heatmap, network, service, video, web, wifi_direct};
 use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::path::{Path, PathBuf};
@@ -46,6 +46,11 @@ struct Args {
     /// Pi's green one) or gpio:<pin> for an LED wired to a header pin.
     #[arg(long, global = true, requires = "button")]
     led: Option<Led>,
+
+    /// Don't advertise the dimensional Bluetooth handshake, the phone app's way
+    /// of finding this rig and its Wi-Fi Direct group. Linux only either way.
+    #[arg(long, global = true)]
+    no_bluetooth: bool,
 
     #[command(subcommand)]
     command: Option<Command>,
@@ -92,6 +97,31 @@ enum Command {
         #[command(subcommand)]
         what: Option<NetworkCommand>,
     },
+
+    /// Host a Wi-Fi Direct group the phone app joins to reach this rig's web
+    /// server, whatever network the rig is on. Linux only. See README "Phone
+    /// app / Wi-Fi Direct".
+    #[command(name = "wifi-direct", alias = "wifi_direct")]
+    WifiDirect {
+        #[command(subcommand)]
+        what: WifiDirectCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum WifiDirectCommand {
+    /// Make the group's passphrase and install the root service that hosts the
+    /// group. Run as the user lite_record runs as; asks for sudo.
+    Setup,
+
+    /// Undo setup: stop and remove the service and its D-Bus policy.
+    Remove,
+
+    /// Print what the Bluetooth handshake hands a phone right now.
+    Status,
+
+    /// Host the group (what the installed service runs, as root).
+    Host,
 }
 
 #[derive(Subcommand)]
@@ -272,6 +302,9 @@ impl Args {
         if let Some(led) = &self.led {
             arguments.push("--led".into());
             arguments.push(led.to_string());
+        }
+        if self.no_bluetooth {
+            arguments.push("--no-bluetooth".into());
         }
         arguments
     }
@@ -777,6 +810,7 @@ async fn main() -> Result<()> {
                 Some(NetworkCommand::Ethernet { interface }) => network::ethernet(interface.as_deref()),
             };
         }
+        Some(Command::WifiDirect { what }) => return wifi_direct_command(what, &settings_file, args.port).await,
         None => {}
     }
 
@@ -808,7 +842,15 @@ async fn main() -> Result<()> {
         }
     }
 
-    let state = web::AppState::new(Arc::clone(&hub));
+    // Bound to every interface by default, so the Wi-Fi Direct group's 192.168.49.1 reaches it too.
+    let mut state = web::AppState::new(Arc::clone(&hub));
+    state.http_port = args.port;
+    if !args.no_bluetooth {
+        #[cfg(target_os = "linux")]
+        tokio::spawn(lite_record::ble::run(args.port));
+        #[cfg(not(target_os = "linux"))]
+        eprintln!("Bluetooth handshake: Linux only; lite_record runs on without it");
+    }
     let address = SocketAddr::new(args.bind, args.port);
     let listener = tokio::net::TcpListener::bind(address)
         .await
@@ -834,6 +876,27 @@ async fn main() -> Result<()> {
     hub.shutdown();
     serving?;
     Ok(())
+}
+
+async fn wifi_direct_command(what: WifiDirectCommand, settings_file: &Path, port: u16) -> Result<()> {
+    match what {
+        WifiDirectCommand::Status => {
+            let status = handshake::wifi_direct_info(&wifi_direct::status(port));
+            println!("{}", serde_json::to_string_pretty(&status)?);
+            Ok(())
+        }
+        #[cfg(target_os = "linux")]
+        WifiDirectCommand::Setup => wifi_direct::setup::setup(settings_file),
+        #[cfg(target_os = "linux")]
+        WifiDirectCommand::Remove => wifi_direct::setup::remove(),
+        #[cfg(target_os = "linux")]
+        WifiDirectCommand::Host => wifi_direct::host::run(settings_file).await,
+        #[cfg(not(target_os = "linux"))]
+        _ => {
+            let _ = settings_file;
+            anyhow::bail!("Wi-Fi Direct hosting is Linux only")
+        }
+    }
 }
 
 /// Ctrl-C at a terminal, or the SIGTERM a service manager sends.

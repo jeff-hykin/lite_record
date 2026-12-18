@@ -7,6 +7,8 @@
 //! at the real UDP ports.
 
 pub mod access;
+#[cfg(target_os = "linux")]
+pub mod ble;
 pub mod button;
 pub mod cdr;
 pub mod clock;
@@ -14,6 +16,7 @@ pub mod convert;
 pub mod deskew;
 pub mod distortion;
 pub mod fixup;
+pub mod handshake;
 pub mod heatmap;
 pub mod hub;
 pub mod image;
@@ -44,3 +47,4 @@ pub mod urdf;
 pub mod video;
 pub mod walk;
 pub mod web;
+pub mod wifi_direct;

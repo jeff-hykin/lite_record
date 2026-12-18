@@ -102,6 +102,12 @@ sha2 = { version = "0.11.0", default-features = false }
 subtle = { version = "2.6.1", default-features = false }
 nusb = "0.2.8"
 
+# The phone app's Bluetooth handshake (BlueZ over D-Bus) and Wi-Fi Direct host, both Linux only.
+# Same zbus features as dimos-desktop, whose handshake this is.
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+notify = "8"
+
 [build-dependencies]
 # Compiles the depthai shim. Optional so a build without the `oakd` feature does
 # not pull a C++ toolchain in.
