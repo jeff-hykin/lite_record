@@ -187,6 +187,7 @@ pub struct Recorder {
 
 impl Recorder {
     pub fn start(path: &Path, compression: Compression) -> Result<Self> {
+        reanchor_clock();
         if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("could not create {}", parent.display()))?;
@@ -528,11 +529,29 @@ pub fn default_name() -> String {
     format!("lite_record_{seconds}.mcap")
 }
 
-pub fn now_nanos() -> u64 {
+fn wall_nanos() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|age| age.as_nanos() as u64)
         .unwrap_or(0)
+}
+
+/// The wall time and the steady-clock moment it was read at. Every stamp is
+/// this wall time plus the steady time since, so NTP stepping the wall clock
+/// mid-recording (a Pi with no battery clock that finds the network halfway
+/// through) cannot open a hole in the recording.
+static CLOCK_ANCHOR: Mutex<Option<(u64, Instant)>> = Mutex::new(None);
+
+/// Re-reads the wall clock. Called as each recording starts, so a time sync
+/// between recordings is picked up while none can land inside one.
+pub fn reanchor_clock() {
+    *CLOCK_ANCHOR.lock().unwrap() = Some((wall_nanos(), Instant::now()));
+}
+
+pub fn now_nanos() -> u64 {
+    let mut anchor = CLOCK_ANCHOR.lock().unwrap();
+    let (wall, steady) = *anchor.get_or_insert_with(|| (wall_nanos(), Instant::now()));
+    wall + steady.elapsed().as_nanos() as u64
 }
 
 #[cfg(test)]

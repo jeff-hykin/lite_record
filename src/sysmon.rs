@@ -604,9 +604,10 @@ mod tests {
     }
 
     #[test]
-    fn free_space_is_reported_for_a_directory_that_exists() {
+    fn free_space_is_reported_for_a_directory_or_where_it_will_be_made() {
         let free = free_bytes(&std::env::temp_dir());
         assert!(free.is_some_and(|bytes| bytes > 0));
-        assert_eq!(free_bytes(Path::new("/no/such/place/at/all")), None);
+        let missing = std::env::temp_dir().join("no/such/place/at/all");
+        assert!(free_bytes(&missing).is_some_and(|bytes| bytes > 0));
     }
 }
