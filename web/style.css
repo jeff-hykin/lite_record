@@ -66,9 +66,14 @@ a {
    the navigation are both reachable however far the page is scrolled. */
 .chrome {
     position: sticky;
-    top: var(--inset-top);
+    /* sticks at the very top and covers the inset itself, so nothing scrolls by in the gap above it */
+    top: 0;
+    margin-top: calc(-1 * var(--inset-top));
+    padding-top: var(--inset-top);
     z-index: 20;
-    background: var(--dimos-desktop--overlay--glass);
+    background:
+        linear-gradient(var(--dimos-desktop--primary--bg--page), var(--dimos-desktop--primary--bg--page)) top / 100% var(--inset-top) no-repeat,
+        var(--dimos-desktop--overlay--glass);
     backdrop-filter: var(--dimos-desktop--effect--blur);
     -webkit-backdrop-filter: var(--dimos-desktop--effect--blur);
     border-bottom: 1px solid var(--dimos-desktop--line--normal);
