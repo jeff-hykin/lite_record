@@ -74,12 +74,54 @@ a {
     border-bottom: 1px solid var(--dimos-desktop--line--normal);
 }
 
+/* one strip: the tabs, then the connection dot, the clock and the record button at its right end (Desktop's title
+   bar already names the app). A phone puts the record row above the tabs. */
+.chrome {
+    display: grid;
+    grid-template-columns: 1fr auto;
+}
+
+.chrome .tabs {
+    grid-row: 1;
+    grid-column: 1;
+    border-top: none;
+}
+
 .bar {
+    grid-row: 1;
+    grid-column: 2;
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: var(--step);
-    padding: calc(var(--step) * 1.25) calc(var(--step) * 1.5);
+    padding: 0 calc(var(--step) * 1.5);
+    border-left: 1px solid var(--dimos-desktop--line--hair);
+}
+
+.chrome .tf-warning {
+    grid-row: 2;
+    grid-column: 1 / -1;
+}
+
+@media (max-width: 600px) {
+    .chrome {
+        grid-template-columns: 1fr;
+    }
+
+    .bar {
+        grid-column: 1;
+        padding: var(--step) calc(var(--step) * 1.5);
+        border-left: none;
+    }
+
+    .chrome .tabs {
+        grid-row: 2;
+        border-top: 1px solid var(--dimos-desktop--line--hair);
+    }
+
+    .chrome .tf-warning {
+        grid-row: 3;
+    }
 }
 
 .brand {
