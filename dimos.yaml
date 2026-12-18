@@ -123,7 +123,7 @@ frontend:
         --dimos-desktop--primary--fg--accent: main buttons, selected tab, switches, links, map position, URDF boxes
         --dimos-desktop--primary--fg--ok: connected dot, good pills, recording state
         --dimos-desktop--primary--fg--warn: warnings, URDF problems, slow transfer
-        --dimos-desktop--primary--fg--danger: record button and clock, errors, dropped counts, delete
+        --dimos-desktop--primary--fg--danger: record button and clock, Capture tab, errors, dropped counts, delete
         --dimos-desktop--primary--fg--cold: lidar height colours (floor)
         --dimos-desktop--primary--fg--warm: lidar height colours (head height)
         --dimos-desktop--solid--fg--normal: text on filled buttons, switch knob when on
@@ -174,8 +174,9 @@ frontend:
         --dimos-desktop--robot--axis-y: lidar view y axis
         --dimos-desktop--robot--axis-z: lidar view z axis
         --dimos-desktop--robot--path: GPS track line
-        --dimos-desktop--chart--1: CPU chart
-        --dimos-desktop--chart--3: memory chart
-        --dimos-desktop--chart--4: temperature chart
+        --dimos-desktop--chart--1: CPU chart, Monitor tab
+        --dimos-desktop--chart--2: Files tab
+        --dimos-desktop--chart--3: memory chart, Settings tab
+        --dimos-desktop--chart--4: temperature chart, System tab
         --dimos-desktop--terminal--bg: command output box (USB mount, lidar network)
         --dimos-desktop--terminal--fg: command output box text

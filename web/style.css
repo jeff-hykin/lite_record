@@ -178,10 +178,22 @@ a {
     stroke-width: 1.6;
 }
 
+/* each tab has its own colour from the skin's chart palette: always on its icon, and the chosen tab's label,
+   underline and wash */
+.tab[data-tab="capture"] { --tab-color: var(--dimos-desktop--primary--fg--danger); }
+.tab[data-tab="monitor"] { --tab-color: var(--dimos-desktop--chart--1); }
+.tab[data-tab="files"] { --tab-color: var(--dimos-desktop--chart--2); }
+.tab[data-tab="settings"] { --tab-color: var(--dimos-desktop--chart--3); }
+.tab[data-tab="system"] { --tab-color: var(--dimos-desktop--chart--4); }
+
+.tab svg {
+    color: var(--tab-color);
+}
+
 .tab[aria-selected="true"] {
-    color: var(--dimos-desktop--primary--fg--accent);
-    box-shadow: inset 0 -2px 0 var(--dimos-desktop--primary--fg--accent);
-    background: var(--dimos-desktop--tint--bg--selected);
+    color: var(--tab-color);
+    box-shadow: inset 0 -2px 0 var(--tab-color);
+    background: color-mix(in oklab, var(--tab-color) 14%, transparent);
 }
 
 /* -- layout ----------------------------------------------------------- */
