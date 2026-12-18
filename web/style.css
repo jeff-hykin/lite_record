@@ -1,24 +1,19 @@
-/* Dark, quiet, and built for a phone held in one hand next to a rig. The
-   spacing scale below is 8 pt steps, controls are 44 px tall where a thumb has
-   to find them, and colour is reserved for state — recording, hot, dropped —
-   so that when something does go red it means something. */
+/* Built for a phone held in one hand next to a rig, and dressed as a DimOS
+   Desktop app: every colour, font, radius and shadow is one of Desktop's theme
+   tokens (../../theme.css), so the page follows whichever skin Desktop is in.
+   Controls are 44 px tall where a thumb has to find them, and colour is kept
+   for state (recording, hot, dropped), so that when something changes colour
+   it means something. */
 
 :root {
-    --bg: #000000;
-    --surface: #16181d;
-    --surface-strong: rgba(255, 255, 255, 0.09);
-    --hairline: rgba(255, 255, 255, 0.11);
-    --text: #f5f5f7;
-    --muted: rgba(235, 235, 245, 0.62);
-    --faint: rgba(235, 235, 245, 0.34);
-    --accent: #0a84ff;
-    --good: #32d74b;
-    --bad: #ff453a;
-    --warn: #ffd60a;
-    --radius: 14px;
     --step: 8px;
     --touch: 44px;
-    --tabbar: 58px;
+    --tabbar: 54px;
+    /* Desktop sets these on <html> while its dock or a phone's notch covers part of the page */
+    --inset-top: var(--dim-inset-top, 0px);
+    --inset-bottom: max(var(--dim-inset-bottom, 0px), env(safe-area-inset-bottom));
+    --inset-left: max(var(--dim-inset-left, 0px), env(safe-area-inset-left));
+    --inset-right: max(var(--dim-inset-right, 0px), env(safe-area-inset-right));
 }
 
 * {
@@ -32,17 +27,35 @@
     display: none !important;
 }
 
+html {
+    background: var(--dimos-desktop--primary--bg--page);
+}
+
 body {
     margin: 0;
-    background: var(--bg);
-    color: var(--text);
-    font: 15px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
-    padding-bottom: calc(var(--step) + env(safe-area-inset-bottom));
+    background: var(--dimos-desktop--primary--bg--page);
+    color: var(--dimos-desktop--primary--fg--normal);
+    font: 14px/1.5 var(--dimos-desktop--font--body);
+    padding: var(--inset-top) var(--inset-right) calc(var(--step) + var(--inset-bottom)) var(--inset-left);
     -webkit-text-size-adjust: 100%;
 }
 
 body.sheet-open {
     overflow: hidden;
+}
+
+::selection {
+    background: var(--dimos-desktop--tint--bg--selected);
+}
+
+code,
+.mono {
+    font-family: var(--dimos-desktop--font--mono);
+    font-size: 0.92em;
+}
+
+a {
+    color: var(--dimos-desktop--primary--fg--accent);
 }
 
 /* -- top bar ---------------------------------------------------------- */
@@ -51,11 +64,12 @@ body.sheet-open {
    the navigation are both reachable however far the page is scrolled. */
 .chrome {
     position: sticky;
-    top: 0;
+    top: var(--inset-top);
     z-index: 20;
-    background: rgba(0, 0, 0, 0.86);
-    backdrop-filter: saturate(180%) blur(20px);
-    border-bottom: 1px solid var(--hairline);
+    background: var(--dimos-desktop--overlay--glass);
+    backdrop-filter: var(--dimos-desktop--effect--blur);
+    -webkit-backdrop-filter: var(--dimos-desktop--effect--blur);
+    border-bottom: 1px solid var(--dimos-desktop--line--normal);
 }
 
 .bar {
@@ -63,52 +77,55 @@ body.sheet-open {
     align-items: center;
     justify-content: space-between;
     gap: var(--step);
-    padding: calc(var(--step) * 1.25) var(--step) calc(var(--step) * 0.5);
-    padding-top: calc(var(--step) * 1.25 + env(safe-area-inset-top));
+    padding: calc(var(--step) * 1.25) calc(var(--step) * 1.5);
 }
 
 .brand {
     display: flex;
     align-items: center;
-    gap: calc(var(--step) * 0.75);
-    font-size: 1.05rem;
+    gap: var(--step);
+    min-width: 0;
+}
+
+.brand strong {
+    font: 400 13px/1.3 var(--dimos-desktop--heading--font);
+    letter-spacing: var(--dimos-desktop--text--display-track);
+    text-transform: var(--dimos-desktop--text--display-case);
+    color: var(--dimos-desktop--heading--color);
+    text-shadow: var(--dimos-desktop--heading--shadow);
+    white-space: nowrap;
 }
 
 .clock {
+    font: 500 12px var(--dimos-desktop--font--mono);
     font-variant-numeric: tabular-nums;
-    font-size: 0.85rem;
-    color: var(--bad);
+    color: var(--dimos-desktop--primary--fg--danger);
 }
 
 .dot {
-    width: 9px;
-    height: 9px;
-    border-radius: 50%;
-    background: var(--bad);
+    width: 8px;
+    height: 8px;
+    border-radius: var(--dimos-desktop--effect--radius-round);
+    background: var(--dimos-desktop--primary--fg--danger);
     transition: background 0.2s;
     flex: none;
 }
 
 .dot-good {
-    background: var(--good);
+    background: var(--dimos-desktop--primary--fg--ok);
 }
 
 /* -- tabs ------------------------------------------------------------- */
 
-/* Five sections rather than one long scroll. The row lives under the title bar
-   inside `.chrome`. Every tab keeps its own hue at all times: on a page that is
-   otherwise black-and-blue, five same-coloured buttons disappear into the
-   chrome, and a new user never finds them. */
+/* Five sections rather than one long scroll, as a row of labelled icons under
+   the title bar. The chosen one is the accent, underlined, like Desktop's own
+   tab strips. */
 .tabs {
     display: flex;
-    /* Lighter than the page and the cards, so the row reads as a distinct bar
-       rather than more black chrome. */
-    background: #20242c;
-    border-top: 1px solid var(--hairline);
+    border-top: 1px solid var(--dimos-desktop--line--hair);
 }
 
 .tab {
-    --hue: var(--accent);
     flex: 1;
     min-height: var(--tabbar);
     padding: 6px 2px 4px;
@@ -118,34 +135,31 @@ body.sheet-open {
     justify-content: center;
     gap: 3px;
     background: none;
-    /* Brighter than --faint: these are the primary navigation, and at 34%
-       opacity a new user reads them as disabled. */
-    color: rgba(235, 235, 245, 0.62);
+    color: var(--dimos-desktop--primary--fg--muted);
     border: none;
     border-radius: 0;
-    font-size: 0.72rem;
-    font-weight: 500;
-    letter-spacing: 0.01em;
+    font: 500 10.5px/1.2 var(--dimos-desktop--font--mono);
+    letter-spacing: var(--dimos-desktop--text--label-track);
+    text-transform: var(--dimos-desktop--text--label-case);
     cursor: pointer;
+    transition: color 0.15s, background 0.15s;
 }
 
-.tab[data-tab="capture"] { --hue: #ff453a; }
-.tab[data-tab="monitor"] { --hue: #32d74b; }
-.tab[data-tab="files"] { --hue: #ff9f0a; }
-.tab[data-tab="settings"] { --hue: #bf5af2; }
-.tab[data-tab="system"] { --hue: #64d2ff; }
+.tab:hover {
+    color: var(--dimos-desktop--primary--fg--normal);
+    background: var(--dimos-desktop--state--hover);
+}
 
 .tab svg {
-    width: 22px;
-    height: 22px;
+    width: 20px;
+    height: 20px;
     flex: none;
-    color: var(--hue);
 }
 
 .tab .stroke {
     fill: none;
     stroke: currentColor;
-    stroke-width: 1.8;
+    stroke-width: 1.6;
     stroke-linecap: round;
     stroke-linejoin: round;
 }
@@ -154,19 +168,18 @@ body.sheet-open {
     fill: currentColor;
 }
 
-/* The slider knobs sit on their track lines, so they blank out the line behind
-   them with the bar's background before drawing their outline. */
+/* The slider knobs sit on their track lines, so they are hollow circles drawn
+   over the line: filled with the page colour to blank the line behind them. */
 .tab .knob {
-    fill: #20242c;
+    fill: var(--dimos-desktop--primary--bg--page);
     stroke: currentColor;
-    stroke-width: 1.8;
+    stroke-width: 1.6;
 }
 
 .tab[aria-selected="true"] {
-    color: var(--hue);
-    font-weight: 600;
-    box-shadow: inset 0 -2px 0 var(--hue);
-    background: color-mix(in srgb, var(--hue) 14%, transparent);
+    color: var(--dimos-desktop--primary--fg--accent);
+    box-shadow: inset 0 -2px 0 var(--dimos-desktop--primary--fg--accent);
+    background: var(--dimos-desktop--tint--bg--selected);
 }
 
 /* -- layout ----------------------------------------------------------- */
@@ -174,30 +187,33 @@ body.sheet-open {
 main {
     max-width: 62rem;
     margin: 0 auto;
-    padding: 0 var(--step) var(--step);
+    padding: 0 calc(var(--step) * 1.5) var(--step);
 }
 
 .panel {
     display: flex;
     flex-direction: column;
-    gap: var(--step);
-    padding-top: var(--step);
+    gap: calc(var(--step) * 1.5);
+    padding-top: calc(var(--step) * 1.5);
 }
 
 .card {
-    background: var(--surface);
-    border-radius: var(--radius);
-    padding: calc(var(--step) * 1.5);
+    background: var(--dimos-desktop--overlay--card);
+    border: 1px solid var(--dimos-desktop--line--normal);
+    border-radius: var(--dimos-desktop--effect--radius-lg);
+    box-shadow: var(--dimos-desktop--effect--shadow);
+    padding: calc(var(--step) * 1.5) calc(var(--step) * 2);
 }
 
 .card > h2,
 .card summary h2 {
+    display: block;
     margin: 0 0 var(--step);
-    font-size: 0.78rem;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-    color: var(--faint);
-    display: inline;
+    font: 400 11px/1.5 var(--dimos-desktop--heading--font);
+    letter-spacing: var(--dimos-desktop--text--label-track);
+    text-transform: var(--dimos-desktop--text--label-case);
+    color: var(--dimos-desktop--heading--color);
+    text-shadow: var(--dimos-desktop--heading--shadow);
 }
 
 summary {
@@ -209,9 +225,13 @@ summary {
     min-height: 28px;
 }
 
+summary::-webkit-details-marker {
+    display: none;
+}
+
 summary::before {
     content: "▸";
-    color: var(--faint);
+    color: var(--dimos-desktop--primary--fg--muted);
     transition: transform 0.15s;
 }
 
@@ -224,9 +244,11 @@ details[open] > summary {
 }
 
 h3 {
-    margin: calc(var(--step) * 1.5) 0 var(--step);
-    font-size: 0.9rem;
-    color: var(--muted);
+    margin: calc(var(--step) * 2) 0 var(--step);
+    font: 500 10.5px/1.5 var(--dimos-desktop--font--mono);
+    letter-spacing: var(--dimos-desktop--text--label-track);
+    text-transform: var(--dimos-desktop--text--label-case);
+    color: var(--dimos-desktop--primary--fg--muted);
 }
 
 /* -- collapsible sensor blocks ---------------------------------------- */
@@ -238,13 +260,17 @@ h3 {
 .config-list {
     display: flex;
     flex-direction: column;
-    gap: calc(var(--step) * 0.5);
+    border: 1px solid var(--dimos-desktop--line--normal);
+    border-radius: var(--dimos-desktop--effect--radius-md);
+    overflow: hidden;
 }
 
-.config {
-    background: var(--surface-strong);
-    border-radius: 10px;
-    overflow: hidden;
+.config + .config {
+    border-top: 1px solid var(--dimos-desktop--line--hair);
+}
+
+.config.open {
+    background: var(--dimos-desktop--state--hover);
 }
 
 .config-head {
@@ -252,7 +278,7 @@ h3 {
     grid-template-columns: auto 1fr auto;
     align-items: center;
     gap: var(--step);
-    padding: 0 var(--step);
+    padding: 0 var(--step) 0 calc(var(--step) * 1.25);
     min-height: var(--touch);
 }
 
@@ -267,13 +293,13 @@ h3 {
 }
 
 .config-title b {
-    font-size: 0.92rem;
+    font-size: 13.5px;
     font-weight: 600;
 }
 
 .config-summary {
-    color: var(--faint);
-    font-size: 0.75rem;
+    color: var(--dimos-desktop--primary--fg--muted);
+    font: 11.5px var(--dimos-desktop--font--mono);
     font-variant-numeric: tabular-nums;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -282,13 +308,14 @@ h3 {
 
 /* The disclosure is its own button rather than a <summary> wrapping the
    checkbox: a click on a checkbox inside a summary toggles both. */
-.config-toggle {
+button.config-toggle.secondary {
     background: none;
-    color: var(--faint);
+    border-color: transparent;
+    color: var(--dimos-desktop--primary--fg--muted);
     min-width: var(--touch);
     min-height: var(--touch);
     padding: 0;
-    font-size: 0.8rem;
+    font-size: 12px;
 }
 
 .config-toggle::before {
@@ -302,8 +329,8 @@ h3 {
 }
 
 .config-body {
-    padding: 0 var(--step) var(--step);
-    border-top: 1px solid var(--hairline);
+    padding: 0 calc(var(--step) * 1.25) var(--step);
+    border-top: 1px solid var(--dimos-desktop--line--hair);
 }
 
 .config-body .field-pair:first-child,
@@ -325,8 +352,7 @@ h3 {
 }
 
 /* A label column and a control column. Left to a flex row, every select was
-   only as wide as its longest option, so a stack of them came out ragged —
-   which is most of what made the settings tab look like a pile. */
+   only as wide as its longest option, so a stack of them came out ragged. */
 .field {
     display: grid;
     grid-template-columns: minmax(6rem, 11rem) 1fr;
@@ -358,18 +384,22 @@ h3 {
 .field-pair label {
     display: flex;
     flex-direction: column;
-    gap: 2px;
-    font-size: 0.76rem;
-    color: var(--faint);
+    gap: 4px;
+    font: 500 10.5px/1.4 var(--dimos-desktop--font--mono);
+    letter-spacing: var(--dimos-desktop--text--label-track);
+    text-transform: var(--dimos-desktop--text--label-case);
+    color: var(--dimos-desktop--primary--fg--muted);
 }
 
 .field-pair input {
     width: 100%;
+    text-transform: none;
+    letter-spacing: normal;
 }
 
 label {
-    color: var(--muted);
-    font-size: 0.88rem;
+    color: var(--dimos-desktop--primary--fg--muted);
+    font-size: 13px;
     white-space: nowrap;
 }
 
@@ -377,15 +407,24 @@ input[type="text"],
 input[type="password"],
 input[type="number"],
 select {
-    background: var(--surface-strong);
-    border: 1px solid transparent;
-    border-radius: 9px;
-    color: var(--text);
+    background: var(--dimos-desktop--primary--bg--input);
+    border: 1px solid var(--dimos-desktop--line--normal);
+    border-radius: var(--dimos-desktop--effect--radius-md);
+    color: var(--dimos-desktop--primary--fg--normal);
     padding: 0 calc(var(--step) * 1.25);
     height: 36px;
-    font: inherit;
-    font-size: 0.9rem;
+    font: 13.5px var(--dimos-desktop--font--body);
     min-width: 0;
+    transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+input[type="number"] {
+    font-family: var(--dimos-desktop--font--mono);
+    font-variant-numeric: tabular-nums;
+}
+
+input::placeholder {
+    color: var(--dimos-desktop--primary--fg--placeholder);
 }
 
 input[type="text"],
@@ -398,131 +437,188 @@ input[type="number"] {
 }
 
 input[type="file"] {
-    color: var(--muted);
-    font-size: 0.82rem;
+    color: var(--dimos-desktop--primary--fg--muted);
+    font: 12.5px var(--dimos-desktop--font--body);
+    min-width: 0;
+}
+
+input[type="file"]::file-selector-button {
+    margin-right: var(--step);
+    padding: 0 calc(var(--step) * 1.5);
+    min-height: 34px;
+    background: var(--dimos-desktop--overlay--card);
+    color: var(--dimos-desktop--primary--fg--normal);
+    border: 1px solid var(--dimos-desktop--line--normal);
+    border-radius: var(--dimos-desktop--effect--radius-md);
+    font: inherit;
+    cursor: pointer;
+}
+
+input:hover,
+select:hover {
+    border-color: var(--dimos-desktop--line--strong);
 }
 
 input:focus,
-select:focus,
-button:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 1px;
+select:focus {
+    outline: none;
+    border-color: var(--dimos-desktop--line--focus);
+    box-shadow: 0 0 0 3px var(--dimos-desktop--state--ring);
+}
+
+button:focus-visible,
+a.button:focus-visible,
+.file:focus-visible {
+    outline: none;
+    border-color: var(--dimos-desktop--line--focus);
+    box-shadow: 0 0 0 3px var(--dimos-desktop--state--ring);
 }
 
 .check {
     display: inline-flex;
     align-items: center;
-    gap: calc(var(--step) * 0.5);
+    gap: var(--step);
     min-height: 32px;
     cursor: pointer;
 }
 
-/* Every boolean is an iOS-style switch. The input stays a real checkbox, so
-   nothing in app.js changes — only the drawing does. */
+/* Every boolean is a switch. The input stays a real checkbox, so nothing in
+   app.js changes — only the drawing does. */
 .check input {
     appearance: none;
     -webkit-appearance: none;
-    width: 40px;
-    height: 24px;
+    width: 38px;
+    height: 22px;
     margin: 0;
     flex: none;
     position: relative;
-    border-radius: 12px;
-    background: rgba(255, 255, 255, 0.22);
-    transition: background 0.15s;
+    border: 1px solid var(--dimos-desktop--line--strong);
+    border-radius: var(--dimos-desktop--effect--radius-pill);
+    background: var(--dimos-desktop--control--track);
+    transition: background 0.15s, border-color 0.15s;
     cursor: pointer;
 }
 
 .check input::before {
     content: "";
     position: absolute;
-    top: 2px;
-    left: 2px;
-    width: 20px;
-    height: 20px;
-    border-radius: 50%;
-    background: #fff;
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
-    transition: left 0.15s;
+    top: 3px;
+    left: 3px;
+    width: 14px;
+    height: 14px;
+    border-radius: var(--dimos-desktop--effect--radius-pill);
+    background: var(--dimos-desktop--control--off);
+    transition: left 0.15s, background 0.15s;
 }
 
 .check input:checked {
-    background: var(--good);
+    background: var(--dimos-desktop--primary--fg--accent);
+    border-color: var(--dimos-desktop--primary--fg--accent);
 }
 
 .check input:checked::before {
-    left: 18px;
+    left: 19px;
+    background: var(--dimos-desktop--solid--fg--normal);
 }
 
 .check input:focus {
     outline: none;
+    box-shadow: none;
 }
 
 .check input:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 1px;
+    box-shadow: 0 0 0 3px var(--dimos-desktop--state--ring);
 }
 
+/* Buttons: hairline on the card; the one thing to press is the accent. A
+   light skin fills it solid; a dark one (mode--dark = 1) tints it and draws the
+   label in the accent, the way Desktop's own dark skins do. */
 button,
 a.button {
-    background: var(--accent);
-    border: none;
-    border-radius: 10px;
-    color: white;
+    --fill: var(--dimos-desktop--primary--fg--accent);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    background: color-mix(in srgb, var(--fill) calc(100% - var(--dimos-desktop--mode--dark) * 86%), transparent);
+    border: 1px solid var(--fill);
+    border-radius: var(--dimos-desktop--effect--radius-md);
+    color: color-mix(in srgb, var(--fill) calc(var(--dimos-desktop--mode--dark) * 100%), var(--dimos-desktop--solid--fg--normal));
     padding: 0 calc(var(--step) * 1.75);
     min-height: var(--touch);
-    font: inherit;
-    font-weight: 600;
+    font: 500 13px/1.25 var(--dimos-desktop--font--body);
+    letter-spacing: var(--dimos-desktop--text--button-track);
+    white-space: nowrap;
     cursor: pointer;
+    transition: background 0.15s, border-color 0.15s, box-shadow 0.15s, opacity 0.15s, color 0.15s;
+}
+
+button:hover,
+a.button:hover {
+    background: color-mix(in srgb, var(--dimos-desktop--solid--bg--hover) calc(100% - var(--dimos-desktop--mode--dark) * 76%), transparent);
 }
 
 /* A download has to be a real link so the browser streams it to disk rather
    than through fetch, which would buffer a gigabyte in the tab. */
 a.button {
-    display: inline-flex;
-    align-items: center;
     text-decoration: none;
 }
 
 button:disabled {
-    opacity: 0.4;
-    cursor: default;
+    opacity: 0.45;
+    cursor: not-allowed;
 }
 
 button.secondary,
 a.button.secondary {
-    background: var(--surface-strong);
-    color: var(--text);
-    font-weight: 500;
+    background: var(--dimos-desktop--overlay--card);
+    border-color: var(--dimos-desktop--line--normal);
+    color: var(--dimos-desktop--primary--fg--normal);
+}
+
+button.secondary:hover,
+a.button.secondary:hover {
+    background: var(--dimos-desktop--state--hover);
+    border-color: var(--dimos-desktop--line--strong);
+}
+
+button.secondary:active,
+a.button.secondary:active {
+    background: var(--dimos-desktop--tint--bg--selected);
 }
 
 button.danger {
-    color: var(--bad);
+    color: var(--dimos-desktop--primary--fg--danger);
+    border-color: var(--dimos-desktop--line--danger);
+}
+
+button.danger:hover {
+    background: color-mix(in srgb, var(--dimos-desktop--primary--fg--danger) 10%, transparent);
+    border-color: var(--dimos-desktop--primary--fg--danger);
 }
 
 button.record {
-    background: var(--good);
-    color: #06210c;
     min-width: 9.5rem;
 }
 
 button.record.recording {
-    background: var(--bad);
-    color: white;
+    --fill: var(--dimos-desktop--primary--fg--danger);
+}
+
+button.record.recording:hover {
+    background: color-mix(in srgb, var(--fill) calc(100% - var(--dimos-desktop--mode--dark) * 76%), transparent);
 }
 
 /* A chosen path is data, not a caption, so it gets the monospace treatment and
    an ellipsis rather than wrapping a settings row onto three lines. */
 button.path-button {
-    justify-content: flex-start;
+    display: block;
     text-align: left;
     min-height: 36px;
+    line-height: 34px;
     padding: 0 calc(var(--step) * 1.25);
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 0.82rem;
-    font-weight: 400;
-    display: flex;
-    align-items: center;
+    font: 12.5px/34px var(--dimos-desktop--font--mono);
+    letter-spacing: normal;
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
@@ -532,89 +628,101 @@ button.path-button {
 
 .pill {
     display: inline-block;
-    padding: 2px calc(var(--step) * 0.9);
-    border-radius: 999px;
-    font-size: 0.72rem;
-    background: var(--surface-strong);
-    color: var(--muted);
+    padding: 1px calc(var(--step) * 0.9);
+    border: 1px solid var(--dimos-desktop--line--normal);
+    border-radius: var(--dimos-desktop--effect--radius-pill);
+    font: 500 10.5px/1.6 var(--dimos-desktop--font--mono);
+    letter-spacing: var(--dimos-desktop--text--chip-track);
+    text-transform: var(--dimos-desktop--text--chip-case);
+    color: var(--dimos-desktop--primary--fg--muted);
     white-space: nowrap;
 }
 
 .pill-good {
-    background: rgba(50, 215, 75, 0.16);
-    color: var(--good);
+    border-color: var(--dimos-desktop--line--ok);
+    background: color-mix(in srgb, var(--dimos-desktop--primary--fg--ok) 12%, transparent);
+    color: var(--dimos-desktop--primary--fg--ok);
 }
 
 .pill-bad {
-    background: rgba(255, 69, 58, 0.16);
-    color: var(--bad);
+    border-color: var(--dimos-desktop--line--danger);
+    background: color-mix(in srgb, var(--dimos-desktop--primary--fg--danger) 12%, transparent);
+    color: var(--dimos-desktop--primary--fg--danger);
 }
 
 .pill-idle {
-    color: var(--faint);
+    color: var(--dimos-desktop--primary--fg--muted);
 }
 
 .stats {
     display: flex;
     flex-wrap: wrap;
-    gap: var(--step) calc(var(--step) * 3);
-    margin: var(--step) 0 0;
+    gap: calc(var(--step) * 1.5) calc(var(--step) * 3);
+    margin: calc(var(--step) * 1.5) 0 0;
 }
 
 .stats div {
     display: flex;
     flex-direction: column;
+    gap: 2px;
 }
 
 .stats dt {
-    font-size: 0.7rem;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    color: var(--faint);
+    font: 500 10.5px/1.4 var(--dimos-desktop--font--mono);
+    letter-spacing: var(--dimos-desktop--text--label-track);
+    text-transform: var(--dimos-desktop--text--label-case);
+    color: var(--dimos-desktop--primary--fg--muted);
 }
 
 .stats dd {
     margin: 0;
+    font: 500 16px/1.3 var(--dimos-desktop--font--mono);
     font-variant-numeric: tabular-nums;
-    font-size: 1.05rem;
+    color: var(--dimos-desktop--primary--fg--value);
 }
 
-.good {
-    color: var(--good);
+.good,
+.stats dd.good {
+    color: var(--dimos-desktop--primary--fg--ok);
 }
 
-.bad {
-    color: var(--bad);
+.bad,
+.stats dd.bad {
+    color: var(--dimos-desktop--primary--fg--danger);
+}
+
+/* Status banners: a tinted strip with a rule down its edge, never a block of colour. */
+.warning,
+.notice {
+    margin: 0 0 var(--step);
+    padding: calc(var(--step) * 0.75) var(--step) calc(var(--step) * 0.75) calc(var(--step) * 1.25);
+    border: 1px solid var(--dimos-desktop--line--warn);
+    border-left-width: 3px;
+    border-radius: var(--dimos-desktop--effect--radius-sm);
+    background: color-mix(in srgb, var(--dimos-desktop--primary--fg--warn) 10%, transparent);
+    color: var(--dimos-desktop--primary--fg--warn);
+    font-size: 13px;
 }
 
 .tf-warning {
     margin: 0;
-    padding: 0.5rem 1rem;
-}
-
-.warning {
-    margin: 0 0 var(--step);
-    padding: calc(var(--step) * 0.75) var(--step);
-    border-radius: 10px;
-    background: rgba(255, 214, 10, 0.13);
-    color: var(--warn);
-    font-size: 0.85rem;
+    border-radius: 0;
+    border-width: 1px 0 0;
+    padding: calc(var(--step) * 0.75) calc(var(--step) * 1.5);
 }
 
 .notice {
-    margin: 0 0 var(--step);
-    padding: calc(var(--step) * 0.75) var(--step);
-    border-radius: 10px;
-    background: rgba(10, 132, 255, 0.14);
-    color: #7ab8ff;
-    font-size: 0.85rem;
+    border-color: var(--dimos-desktop--line--accent);
+    background: var(--dimos-desktop--tint--bg--accent);
+    color: var(--dimos-desktop--primary--fg--normal);
 }
 
 /* A slow transfer is still a running transfer, so the line keeps its place and
    changes colour rather than turning into an error. */
 .notice.notice-warn {
-    background: rgba(255, 214, 10, 0.13);
-    color: var(--warn);
+    border-color: var(--dimos-desktop--line--warn);
+    background: color-mix(in srgb, var(--dimos-desktop--primary--fg--warn) 10%, transparent);
+    color: var(--dimos-desktop--primary--fg--warn);
 }
 
 .warning-inline {
@@ -622,15 +730,15 @@ button.path-button {
 }
 
 .hint {
-    margin: calc(var(--step) * 0.5) 0;
-    color: var(--faint);
-    font-size: 0.8rem;
+    margin: calc(var(--step) * 0.75) 0;
+    color: var(--dimos-desktop--primary--fg--muted);
+    font-size: 12.5px;
 }
 
 /* Explanations that are worth having but not worth reading twice. */
 .note > summary {
-    color: var(--faint);
-    font-size: 0.78rem;
+    color: var(--dimos-desktop--primary--fg--muted);
+    font-size: 12.5px;
     min-height: var(--touch);
 }
 
@@ -640,10 +748,9 @@ button.path-button {
 
 .path {
     margin: var(--step) 0 0;
-    color: var(--faint);
-    font-size: 0.78rem;
+    color: var(--dimos-desktop--primary--fg--muted);
+    font: 12px var(--dimos-desktop--font--mono);
     word-break: break-all;
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
 /* -- sensors ---------------------------------------------------------- */
@@ -651,7 +758,9 @@ button.path-button {
 .sensor-list {
     display: flex;
     flex-direction: column;
-    gap: calc(var(--step) * 0.75);
+    border: 1px solid var(--dimos-desktop--line--normal);
+    border-radius: var(--dimos-desktop--effect--radius-md);
+    overflow: hidden;
 }
 
 .sensor {
@@ -659,9 +768,15 @@ button.path-button {
     grid-template-columns: 6rem auto 1fr auto;
     align-items: center;
     gap: var(--step);
-    padding: var(--step);
-    background: var(--surface-strong);
-    border-radius: 10px;
+    padding: var(--step) calc(var(--step) * 1.25);
+}
+
+.sensor + .sensor {
+    border-top: 1px solid var(--dimos-desktop--line--hair);
+}
+
+.sensor strong {
+    font: 500 12.5px var(--dimos-desktop--font--mono);
 }
 
 .sensor-actions {
@@ -672,23 +787,28 @@ button.path-button {
 .sensor-actions button {
     min-height: 34px;
     padding: 0 var(--step);
-    font-size: 0.82rem;
+    font-size: 12.5px;
 }
 
 .sensor .detail {
-    color: var(--faint);
-    font-size: 0.8rem;
+    color: var(--dimos-desktop--primary--fg--muted);
+    font-size: 12.5px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+}
+
+.sensor .detail.bad {
+    color: var(--dimos-desktop--primary--fg--danger);
 }
 
 /* -- preview ---------------------------------------------------------- */
 
 .preview-frame {
     margin-top: var(--step);
-    background: #000;
-    border-radius: 10px;
+    background: var(--dimos-desktop--view--bg);
+    border: 1px solid var(--dimos-desktop--line--hair);
+    border-radius: var(--dimos-desktop--effect--radius-md);
     min-height: 200px;
     display: flex;
     align-items: center;
@@ -721,16 +841,50 @@ button.path-button {
 .gps-frame #gps-map {
     flex: 1;
     display: block;
-    background: #1c1c1e;
+    background: var(--dimos-desktop--view--bg);
+    font-family: var(--dimos-desktop--font--body);
+}
+
+/* The street tiles are one light picture: in a dark skin they are inverted and
+   turned back to their hues, so the map does not glare out of a dark page. */
+.gps-frame .leaflet-tile-pane {
+    filter: invert(calc(var(--dimos-desktop--mode--dark) * 0.92)) hue-rotate(calc(var(--dimos-desktop--mode--dark) * 180deg));
+}
+
+/* Leaflet's own controls, in the theme rather than its own plain boxes. */
+.gps-frame .leaflet-bar a,
+.gps-frame .leaflet-control-attribution {
+    background: var(--dimos-desktop--overlay--card);
+    color: var(--dimos-desktop--primary--fg--normal);
+    border-color: var(--dimos-desktop--line--normal);
+}
+
+.gps-frame .leaflet-bar {
+    border: 1px solid var(--dimos-desktop--line--normal);
+    border-radius: var(--dimos-desktop--effect--radius-md);
+    box-shadow: var(--dimos-desktop--effect--shadow);
+}
+
+.gps-frame .leaflet-bar a:hover {
+    background: var(--dimos-desktop--primary--bg--raised);
+}
+
+.gps-frame .leaflet-control-attribution a {
+    color: var(--dimos-desktop--primary--fg--accent);
+}
+
+.gps-frame .preview-idle {
+    margin: auto;
 }
 
 .gps-position {
+    font: 12.5px var(--dimos-desktop--font--mono);
     font-variant-numeric: tabular-nums;
 }
 
 .preview-idle {
-    color: var(--faint);
-    font-size: 0.85rem;
+    color: var(--dimos-desktop--primary--fg--muted);
+    font-size: 13px;
 }
 
 /* -- charts ----------------------------------------------------------- */
@@ -743,27 +897,27 @@ button.path-button {
 
 .chart {
     margin: 0;
-    padding: var(--step);
-    background: var(--surface-strong);
-    border-radius: 10px;
+    padding: var(--step) calc(var(--step) * 1.25);
+    border: 1px solid var(--dimos-desktop--line--hair);
+    border-radius: var(--dimos-desktop--effect--radius-md);
+    background: var(--dimos-desktop--view--bg);
 }
 
 .chart figcaption {
     display: flex;
     align-items: baseline;
     justify-content: space-between;
-    font-size: 0.72rem;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    color: var(--faint);
+    font: 500 10.5px/1.4 var(--dimos-desktop--font--mono);
+    letter-spacing: var(--dimos-desktop--text--label-track);
+    text-transform: var(--dimos-desktop--text--label-case);
+    color: var(--dimos-desktop--primary--fg--muted);
 }
 
 .chart figcaption b {
-    font-size: 1.25rem;
-    font-weight: 600;
+    font: 500 18px/1.2 var(--dimos-desktop--font--mono);
     letter-spacing: 0;
     text-transform: none;
-    color: var(--text);
+    color: var(--dimos-desktop--primary--fg--value);
     font-variant-numeric: tabular-nums;
 }
 
@@ -775,41 +929,38 @@ button.path-button {
     overflow: visible;
 }
 
+/* One series colour per chart, from the theme's chart palette. */
+.chart {
+    --series: var(--dimos-desktop--chart--1);
+}
+
+.chart[data-chart="temperature"] {
+    --series: var(--dimos-desktop--chart--4);
+}
+
+.chart[data-chart="memory"] {
+    --series: var(--dimos-desktop--chart--3);
+}
+
 .chart-line {
     fill: none;
-    stroke: var(--accent);
+    stroke: var(--series);
     stroke-width: 1.5;
     stroke-linejoin: round;
     vector-effect: non-scaling-stroke;
 }
 
 .chart-area {
-    fill: rgba(10, 132, 255, 0.16);
+    fill: color-mix(in srgb, var(--series) 16%, transparent);
     stroke: none;
-}
-
-.chart[data-chart="temperature"] .chart-line {
-    stroke: #ff9f0a;
-}
-
-.chart[data-chart="temperature"] .chart-area {
-    fill: rgba(255, 159, 10, 0.15);
-}
-
-.chart[data-chart="memory"] .chart-line {
-    stroke: #bf5af2;
-}
-
-.chart[data-chart="memory"] .chart-area {
-    fill: rgba(191, 90, 242, 0.15);
 }
 
 .chart-foot {
     display: flex;
     justify-content: space-between;
     margin-top: 2px;
-    font-size: 0.7rem;
-    color: var(--faint);
+    font: 11px var(--dimos-desktop--font--mono);
+    color: var(--dimos-desktop--primary--fg--muted);
     font-variant-numeric: tabular-nums;
 }
 
@@ -826,20 +977,20 @@ button.path-button {
     grid-template-columns: 2.6rem 1fr 2.6rem;
     align-items: center;
     gap: calc(var(--step) * 0.75);
-    font-size: 0.75rem;
-    color: var(--faint);
+    font: 11.5px var(--dimos-desktop--font--mono);
+    color: var(--dimos-desktop--primary--fg--muted);
 }
 
 .core-value {
     text-align: right;
     font-variant-numeric: tabular-nums;
-    color: var(--muted);
+    color: var(--dimos-desktop--primary--fg--value);
 }
 
 .core-track {
     height: 6px;
-    background: var(--surface-strong);
-    border-radius: 3px;
+    background: var(--dimos-desktop--control--track);
+    border-radius: var(--dimos-desktop--effect--radius-pill);
     overflow: hidden;
 }
 
@@ -847,15 +998,15 @@ button.path-button {
     display: block;
     height: 100%;
     width: 0;
-    background: var(--accent);
-    border-radius: 3px;
+    background: var(--dimos-desktop--primary--fg--accent);
+    border-radius: var(--dimos-desktop--effect--radius-pill);
     /* Matched to the sampler's cadence, so a bar glides between readings rather
        than stepping, which is most of what made them look like they flickered. */
     transition: width 0.5s linear;
 }
 
 .core-fill.hot {
-    background: var(--bad);
+    background: var(--dimos-desktop--primary--fg--danger);
 }
 
 /* -- tables ----------------------------------------------------------- */
@@ -863,30 +1014,33 @@ button.path-button {
 table.streams {
     width: 100%;
     border-collapse: collapse;
-    font-size: 0.85rem;
+    font-size: 13px;
 }
 
 table.streams th {
     text-align: left;
-    color: var(--faint);
-    font-weight: 500;
-    font-size: 0.7rem;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    padding-bottom: calc(var(--step) * 0.5);
+    font: 500 10.5px/1.4 var(--dimos-desktop--font--mono);
+    letter-spacing: var(--dimos-desktop--text--label-track);
+    text-transform: var(--dimos-desktop--text--label-case);
+    color: var(--dimos-desktop--primary--fg--muted);
+    padding: 0 var(--step) calc(var(--step) * 0.75) 0;
     white-space: nowrap;
 }
 
 table.streams td {
     padding: calc(var(--step) * 0.6) var(--step) calc(var(--step) * 0.6) 0;
-    border-top: 1px solid var(--hairline);
+    border-top: 1px solid var(--dimos-desktop--line--hair);
+    font-family: var(--dimos-desktop--font--mono);
+    font-size: 12.5px;
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
 }
 
+table.streams tbody tr:hover td {
+    background: var(--dimos-desktop--state--hover);
+}
+
 table.streams td.topic {
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 0.8rem;
     white-space: normal;
 }
 
@@ -913,14 +1067,20 @@ table.streams th:last-child {
     position: sticky;
     top: 0;
     z-index: 1;
-    background: var(--surface);
+    background: var(--dimos-desktop--primary--bg--panel);
     padding-top: calc(var(--step) * 0.4);
 }
 
 .stream-switches {
-    gap: var(--step);
-    font-size: 0.8rem;
-    color: var(--faint);
+    gap: calc(var(--step) * 1.5);
+    font: 500 10.5px var(--dimos-desktop--font--mono);
+    letter-spacing: var(--dimos-desktop--text--label-track);
+    text-transform: var(--dimos-desktop--text--label-case);
+    color: var(--dimos-desktop--primary--fg--muted);
+}
+
+.stream-switches .check span {
+    font-size: 12px;
 }
 
 /* A label the screen reader announces and the eye does not, for the stream
@@ -934,7 +1094,7 @@ table.streams th:last-child {
 }
 
 td.empty {
-    color: var(--faint);
+    color: var(--dimos-desktop--primary--fg--muted);
     text-align: center;
     padding: var(--step) 0;
 }
@@ -944,30 +1104,47 @@ td.empty {
 .file-list {
     display: flex;
     flex-direction: column;
-    gap: calc(var(--step) * 0.5);
+    border: 1px solid var(--dimos-desktop--line--normal);
+    border-radius: var(--dimos-desktop--effect--radius-md);
+    overflow: hidden;
+}
+
+.file-list > .hint {
+    margin: var(--step) calc(var(--step) * 1.25);
 }
 
 /* Five buttons per recording is four too many on a phone, and they all read as
-   equally important. The row itself is the control now; the actions live in a
+   equally important. The row itself is the control; the actions live in a
    sheet where each one can carry a sentence saying what it does. */
-.file {
+button.file {
     display: grid;
     grid-template-columns: 1fr auto;
     align-items: center;
+    justify-content: stretch;
     gap: var(--step);
     width: 100%;
-    padding: calc(var(--step) * 0.75) var(--step);
+    padding: calc(var(--step) * 0.75) calc(var(--step) * 1.25);
     min-height: var(--touch);
-    background: var(--surface-strong);
-    border-radius: 10px;
-    color: var(--text);
+    background: none;
+    border: none;
+    border-radius: 0;
+    color: var(--dimos-desktop--primary--fg--normal);
     font: inherit;
     text-align: left;
+    white-space: normal;
     cursor: pointer;
 }
 
-.file:active {
-    background: rgba(255, 255, 255, 0.14);
+button.file + button.file {
+    border-top: 1px solid var(--dimos-desktop--line--hair);
+}
+
+button.file:hover {
+    background: var(--dimos-desktop--state--hover);
+}
+
+button.file:active {
+    background: var(--dimos-desktop--tint--bg--selected);
 }
 
 .file-head {
@@ -977,22 +1154,21 @@ td.empty {
 }
 
 .file-name {
-    font-weight: 600;
-    font-size: 0.9rem;
+    font: 500 13px var(--dimos-desktop--font--mono);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 
 .file-meta {
-    color: var(--faint);
-    font-size: 0.76rem;
+    color: var(--dimos-desktop--primary--fg--muted);
+    font-size: 12px;
     font-variant-numeric: tabular-nums;
 }
 
 .file-chevron {
-    color: var(--faint);
-    font-size: 0.9rem;
+    color: var(--dimos-desktop--primary--fg--muted);
+    font-size: 15px;
 }
 
 /* -- action sheets ---------------------------------------------------- */
@@ -1003,37 +1179,32 @@ td.empty {
     gap: calc(var(--step) * 0.5);
 }
 
-.action {
+button.action,
+a.button.action {
     display: flex;
     flex-direction: column;
     align-items: flex-start;
+    justify-content: center;
     gap: 2px;
     width: 100%;
     text-align: left;
+    white-space: normal;
     padding: calc(var(--step) * 0.9) calc(var(--step) * 1.25);
     min-height: var(--touch);
     font-weight: 600;
-    font-size: 0.92rem;
-}
-
-/* `a.button` centres its content and pads wider, and being type+class it
-   outranks `.action`, so the link row needs the same declarations again. */
-a.button.action {
-    display: flex;
-    align-items: flex-start;
-    padding: calc(var(--step) * 0.9) calc(var(--step) * 1.25);
+    font-size: 13.5px;
 }
 
 .action-detail {
-    color: var(--faint);
-    font-size: 0.76rem;
+    color: var(--dimos-desktop--primary--fg--muted);
+    font-size: 12px;
     font-weight: 400;
     white-space: normal;
     overflow-wrap: anywhere;
 }
 
 .action.danger .action-detail {
-    color: rgba(255, 69, 58, 0.72);
+    color: color-mix(in srgb, var(--dimos-desktop--primary--fg--danger) 75%, transparent);
 }
 
 /* -- urdf ------------------------------------------------------------- */
@@ -1041,65 +1212,76 @@ a.button.action {
 .problems {
     margin: var(--step) 0;
     padding-left: 1.1rem;
-    color: var(--warn);
-    font-size: 0.82rem;
+    color: var(--dimos-desktop--primary--fg--warn);
+    font-size: 12.5px;
 }
 
 .urdf-viewer {
     margin-top: var(--step);
-    border-radius: 10px;
+    border: 1px solid var(--dimos-desktop--line--hair);
+    border-radius: var(--dimos-desktop--effect--radius-md);
     overflow: hidden;
-    background: #11141a;
-    color: var(--faint);
-    font-size: 0.82rem;
+    background: var(--dimos-desktop--view--bg);
+    color: var(--dimos-desktop--primary--fg--muted);
+    font-size: 12.5px;
     min-height: 2rem;
+    padding: 0;
 }
 
+.urdf-viewer:not(:has(canvas)) {
+    padding: var(--step) calc(var(--step) * 1.25);
+}
+
+/* drawn once at a fixed size (its tab may be hidden then), so it scales to the card */
 .urdf-viewer canvas {
     display: block;
+    width: 100% !important;
+    height: auto !important;
 }
 
-/* -- terminal --------------------------------------------------------- */
+/* -- command output (USB mount, lidar network) ------------------------ */
 
-.terminal-output {
+.plan-output {
     margin: var(--step) 0 0;
-    padding: var(--step);
-    background: #000;
-    border-radius: 10px;
-    color: #d0d6dd;
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 0.8rem;
+    padding: var(--step) calc(var(--step) * 1.25);
+    background: var(--dimos-desktop--terminal--bg);
+    color: var(--dimos-desktop--terminal--fg);
+    border: 1px solid var(--dimos-desktop--line--hair);
+    border-radius: var(--dimos-desktop--effect--radius-md);
+    font: 12px/1.5 var(--dimos-desktop--font--mono);
     white-space: pre-wrap;
     word-break: break-all;
     max-height: 22rem;
     overflow: auto;
-    min-height: 2.5rem;
 }
 
 /* -- sheets ----------------------------------------------------------- */
 
-/* Everything that is a detour — a summary, a destination, a password — arrives
+/* Everything that is a detour — a summary, a destination, a folder — arrives
    as a sheet over the page, so dismissing it puts the operator back exactly
    where they were rather than on a page they have to navigate out of. */
 .scrim {
     position: fixed;
     inset: 0;
-    background: rgba(0, 0, 0, 0.55);
+    background: var(--dimos-desktop--overlay--scrim);
     backdrop-filter: blur(2px);
     z-index: 30;
 }
 
+/* It rises from just above Desktop's dock, so its buttons are never under it. */
 .sheet {
     position: fixed;
     left: 50%;
-    bottom: 0;
+    bottom: var(--inset-bottom);
     transform: translateX(-50%);
-    width: min(46rem, 100%);
-    max-height: 88vh;
+    width: min(46rem, calc(100% - var(--inset-left) - var(--inset-right)));
+    max-height: calc(88vh - var(--inset-bottom) - var(--inset-top));
     display: flex;
     flex-direction: column;
-    background: #1c1e23;
-    border-radius: 18px 18px 0 0;
+    background: var(--dimos-desktop--primary--bg--raised);
+    border: 1px solid var(--dimos-desktop--line--normal);
+    border-radius: var(--dimos-desktop--effect--radius-xl);
+    box-shadow: var(--dimos-desktop--effect--shadow-lg);
     z-index: 31;
     animation: sheet-in 0.22s ease-out;
 }
@@ -1114,26 +1296,26 @@ a.button.action {
     align-items: center;
     justify-content: space-between;
     gap: var(--step);
-    padding: var(--step) calc(var(--step) * 1.5);
-    border-bottom: 1px solid var(--hairline);
+    padding: var(--step) calc(var(--step) * 1.5) var(--step) calc(var(--step) * 2);
+    border-bottom: 1px solid var(--dimos-desktop--line--normal);
 }
 
+/* usually a file name, so it is shown as data, in its own case */
 .sheet-bar h2 {
     margin: 0;
-    font-size: 1rem;
-    font-weight: 600;
+    font: 500 13.5px/1.4 var(--dimos-desktop--font--mono);
+    color: var(--dimos-desktop--heading--color);
     word-break: break-all;
 }
 
 .sheet-bar button {
     min-height: 34px;
-    padding: 0 var(--step);
+    padding: 0 calc(var(--step) * 1.5);
     flex: none;
 }
 
 .sheet-body {
-    padding: calc(var(--step) * 1.5);
-    padding-bottom: calc(var(--step) * 1.5 + env(safe-area-inset-bottom));
+    padding: calc(var(--step) * 1.5) calc(var(--step) * 2) calc(var(--step) * 2);
     overflow: auto;
 }
 
@@ -1149,28 +1331,31 @@ a.button.action {
     margin: var(--step) 0;
 }
 
-.picker-item {
+button.picker-item {
     display: flex;
     flex-direction: column;
     align-items: flex-start;
     gap: 2px;
     text-align: left;
-    padding: calc(var(--step) * 0.75) var(--step);
+    white-space: normal;
+    padding: calc(var(--step) * 0.75) calc(var(--step) * 1.25);
     min-height: var(--touch);
 }
 
+.picker-item strong {
+    font-weight: 600;
+}
+
 .picker-detail {
-    color: var(--faint);
-    font-size: 0.76rem;
-    font-weight: 400;
+    color: var(--dimos-desktop--primary--fg--muted);
+    font: 11.5px var(--dimos-desktop--font--mono);
 }
 
 .frame-list {
     margin: var(--step) 0 0;
     padding-left: 1.1rem;
-    color: var(--muted);
-    font-size: 0.8rem;
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    color: var(--dimos-desktop--primary--fg--muted);
+    font: 12px var(--dimos-desktop--font--mono);
 }
 
 /* -- toast ------------------------------------------------------------ */
@@ -1178,28 +1363,39 @@ a.button.action {
 .toast {
     position: fixed;
     left: 50%;
-    bottom: calc(var(--step) * 1.5 + env(safe-area-inset-bottom));
+    bottom: calc(var(--step) * 1.5 + var(--inset-bottom));
     transform: translateX(-50%);
-    background: rgba(40, 42, 48, 0.95);
-    backdrop-filter: blur(12px);
-    border-radius: 999px;
+    background: var(--dimos-desktop--primary--bg--raised);
+    color: var(--dimos-desktop--primary--fg--normal);
+    border: 1px solid var(--dimos-desktop--line--strong);
+    border-radius: var(--dimos-desktop--effect--radius-lg);
+    box-shadow: var(--dimos-desktop--effect--shadow-lg);
     padding: calc(var(--step) * 0.75) calc(var(--step) * 2);
-    font-size: 0.85rem;
+    font-size: 13px;
     z-index: 40;
-    max-width: 90vw;
+    max-width: calc(90vw - var(--inset-left) - var(--inset-right));
     text-align: center;
 }
 
 .toast-bad {
-    color: var(--bad);
+    color: var(--dimos-desktop--primary--fg--danger);
+    border-color: var(--dimos-desktop--line--danger);
 }
 
 /* A recording in progress should be obvious from across a room. */
-body.is-recording .bar {
-    box-shadow: inset 0 -2px 0 var(--bad);
+body.is-recording .chrome {
+    box-shadow: inset 0 -2px 0 var(--dimos-desktop--primary--fg--danger);
 }
 
 @media (max-width: 600px) {
+    main {
+        padding: 0 var(--step) var(--step);
+    }
+
+    .card {
+        padding: calc(var(--step) * 1.25) calc(var(--step) * 1.5);
+    }
+
     .sensor {
         grid-template-columns: 1fr auto;
     }
@@ -1210,7 +1406,7 @@ body.is-recording .bar {
     }
 
     .tab {
-        font-size: 0.68rem;
+        letter-spacing: normal;
     }
 
     .field {

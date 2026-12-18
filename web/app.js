@@ -6,9 +6,6 @@
 
 const element = (id) => document.getElementById(id)
 
-/** Where the operator password is cached, so one browser is asked once. */
-const PASSWORD_KEY = "lite_record_password"
-
 const state = {
     /** @type {object|null} last full status payload from /api/status */
     settings: null,
@@ -27,10 +24,6 @@ const state = {
     history: null,
     /** so the memory chart can label a percentage series in bytes */
     memoryTotalBytes: 0,
-    /** whether the server has a password at all, and whether ours is right */
-    access: { password_required: false, allowed: true },
-    /** resolves when the password sheet is answered, so a 401 can retry */
-    passwordAsk: null,
 }
 
 // -- small helpers --------------------------------------------------------
@@ -112,22 +105,107 @@ const make = (tag, className, text) => {
     return node
 }
 
-// -- requests and the operator password -----------------------------------
+// -- theme ----------------------------------------------------------------
 
-const cachedPassword = () => localStorage.getItem(PASSWORD_KEY) || ""
+/**
+ * Desktop's look comes from its ../../theme.css: a skin is `html[data-skin]`,
+ * picked in Desktop's settings and saved in localStorage on Desktop's origin,
+ * which this page shares, so a change elsewhere arrives as a `storage` event.
+ * CSS follows on its own; the canvases (three.js, Leaflet) are painted from
+ * JS, so they read the tokens' values here and re-read them on every change.
+ */
+const SKIN_KEY = "portal.theme"
+
+const followSkin = () => {
+    try {
+        const skin = localStorage.getItem(SKIN_KEY)
+        if (skin) {
+            document.documentElement.dataset.skin = skin
+        }
+    } catch (error) {
+        // no storage (a private window, or not under Desktop): theme.css's default stays
+    }
+}
+
+/** A hidden element to resolve a token through CSS, and a 1x1 canvas to turn any CSS colour into numbers. */
+const colorProbe = { element: null, context: null }
+
+/**
+ * A theme token's colour as `{ css, hex, r, g, b }` (r, g, b in 0..1). Tokens may
+ * be `color-mix()` or `oklch(from ...)`, which three.js and Leaflet cannot parse,
+ * so the browser resolves it and a canvas pixel gives the plain sRGB value.
+ */
+const themeColor = (token) => {
+    if (!colorProbe.element) {
+        colorProbe.element = document.createElement("span")
+        colorProbe.element.hidden = true
+        document.body.append(colorProbe.element)
+        const canvas = document.createElement("canvas")
+        canvas.width = 1
+        canvas.height = 1
+        colorProbe.context = canvas.getContext("2d", { willReadFrequently: true })
+    }
+    colorProbe.element.style.color = `var(${token})`
+    const css = getComputedStyle(colorProbe.element).color
+    const context = colorProbe.context
+    context.clearRect(0, 0, 1, 1)
+    context.fillStyle = css
+    context.fillRect(0, 0, 1, 1)
+    const [red, green, blue] = context.getImageData(0, 0, 1, 1).data
+    return { css, hex: (red << 16) | (green << 8) | blue, r: red / 255, g: green / 255, b: blue / 255 }
+}
+
+const themeListeners = []
+let themeQueued = false
+
+/** Runs `listener` after every skin or theme.css change (batched to one call per frame). */
+const onThemeChange = (listener) => {
+    themeListeners.push(listener)
+}
+
+const themeChanged = () => {
+    if (themeQueued) {
+        return
+    }
+    themeQueued = true
+    requestAnimationFrame(() => {
+        themeQueued = false
+        for (const listener of themeListeners) {
+            listener()
+        }
+    })
+}
+
+const watchTheme = () => {
+    addEventListener("storage", (event) => {
+        if (event.key === null || event.key === SKIN_KEY) {
+            followSkin()
+        }
+    })
+    // the skin or corners switched on <html>, or Desktop swapped theme.css in <head>
+    new MutationObserver(themeChanged).observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ["data-skin", "data-corners", "class"],
+    })
+    new MutationObserver(themeChanged).observe(document.head, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["href"],
+    })
+    // a replaced stylesheet's values land when it finishes loading, not when its tag changes
+    document.head.addEventListener("load", themeChanged, true)
+}
+
+// -- requests -------------------------------------------------------------
 
 /**
  * Every call goes through here so a backend error message reaches the operator
- * instead of vanishing into the console, and so the operator password rides
- * along on the requests that need it without every call site remembering.
+ * instead of vanishing into the console. Paths are relative (`api/status`), so
+ * the page works both at the server's root and under Desktop's /apps/<name>/.
  */
-const request = async (path, options, retrying) => {
-    const settings = { ...(options || {}) }
-    const password = cachedPassword()
-    if (password) {
-        settings.headers = { ...(settings.headers || {}), "x-lite-record-password": password }
-    }
-    const response = await fetch(path, settings)
+const request = async (path, options) => {
+    const response = await fetch(path, options)
     const text = await response.text()
     let body = null
     if (text) {
@@ -135,14 +213,6 @@ const request = async (path, options, retrying) => {
             body = JSON.parse(text)
         } catch (error) {
             body = { error: text }
-        }
-    }
-    if (response.status === 401 && body && body.password_required && !retrying) {
-        // The cached one is wrong or missing. Ask once, then replay the request
-        // so the press the operator actually made is the one that happens.
-        const given = await askForPassword()
-        if (given) {
-            return request(path, options, true)
         }
     }
     if (!response.ok) {
@@ -175,7 +245,7 @@ const writePath = (root, path, value) => {
 
 /**
  * One sheet, reused. A sheet rather than a new page because every one of these
- * — a summary, a destination, a password — is a detour from something the
+ * — a summary, a destination, a command's output — is a detour from something the
  * operator was already doing, and closing it should put them back exactly there.
  */
 const openSheet = (title, build) => {
@@ -192,121 +262,6 @@ const closeSheet = () => {
     element("scrim").hidden = true
     element("sheet").hidden = true
     document.body.classList.remove("sheet-open")
-    // A sheet dismissed while it was asking for a password is an answer of "no".
-    if (state.passwordAsk) {
-        const settle = state.passwordAsk
-        state.passwordAsk = null
-        settle(null)
-    }
-}
-
-/**
- * Asks for the operator password and caches it. Resolves with the password when
- * one was given and with null when the operator dismissed the sheet, which is
- * what tells a refused request to give up rather than loop.
- */
-const askForPassword = () => new Promise((resolve) => {
-    openSheet("Password needed", (body) => {
-        body.append(make("p", "hint", "This action runs a command on the recorder. The password is kept in this browser, so you are asked once."))
-        const field = document.createElement("input")
-        field.type = "password"
-        field.autocomplete = "current-password"
-        field.placeholder = "operator password"
-        const unlock = make("button", "", "Unlock")
-        const row = make("div", "row")
-        row.append(field, unlock)
-        body.append(row)
-
-        const submit = async () => {
-            if (!field.value) {
-                return
-            }
-            localStorage.setItem(PASSWORD_KEY, field.value)
-            const given = field.value
-            state.passwordAsk = null
-            await refreshAccess()
-            closeSheet()
-            resolve(given)
-        }
-        unlock.addEventListener("click", submit)
-        field.addEventListener("keydown", (event) => {
-            if (event.key === "Enter") {
-                submit()
-            }
-        })
-        setTimeout(() => field.focus(), 50)
-    })
-    state.passwordAsk = resolve
-})
-
-const refreshAccess = async () => {
-    try {
-        state.access = await request("/api/access")
-    } catch (error) {
-        return
-    }
-    renderAccess()
-}
-
-const renderAccess = () => {
-    const pill = element("access-state")
-    const required = state.access.password_required
-    const allowed = state.access.allowed
-    pill.textContent = !required ? "no password" : allowed ? "unlocked" : "locked"
-    pill.classList.toggle("pill-good", required && allowed)
-    pill.classList.toggle("pill-bad", required && !allowed)
-    element("access-change").textContent = required ? "Change password" : "Set password"
-    element("access-forget").hidden = !cachedPassword()
-}
-
-const openAccessSheet = () => {
-    openSheet(state.access.password_required ? "Change password" : "Set password", (body) => {
-        body.append(make("p", "hint", "Guards the terminal, mounting a drive, the lidar network setup and the sudo password. Leave the new password empty to remove it."))
-        const fields = {}
-        const add = (key, label, placeholder) => {
-            const row = make("div", "row")
-            row.append(make("label", "", label))
-            const field = document.createElement("input")
-            field.type = "password"
-            field.autocomplete = "new-password"
-            field.placeholder = placeholder || ""
-            row.append(field)
-            body.append(row)
-            fields[key] = field
-        }
-        if (state.access.password_required) {
-            add("current", "Current", "the password in force")
-        }
-        add("next", "New", "at least 6 characters")
-        add("again", "Repeat")
-
-        const save = make("button", "", "Save")
-        save.addEventListener("click", async () => {
-            if (fields.next.value !== fields.again.value) {
-                toast("the two new passwords do not match", true)
-                return
-            }
-            const current = fields.current ? fields.current.value : cachedPassword()
-            try {
-                const result = await postJson("/api/access", {
-                    current: current || null,
-                    next: fields.next.value || null,
-                })
-                if (fields.next.value) {
-                    localStorage.setItem(PASSWORD_KEY, fields.next.value)
-                } else {
-                    localStorage.removeItem(PASSWORD_KEY)
-                }
-                state.access = { password_required: result.password_required, allowed: true }
-                renderAccess()
-                closeSheet()
-                toast(result.password_required ? "password set" : "password removed")
-            } catch (error) {
-                toast(error.message, true)
-            }
-        })
-        body.append(save)
-    })
 }
 
 // -- settings binding -----------------------------------------------------
@@ -318,7 +273,7 @@ const openAccessSheet = () => {
 const saveSettings = async () => {
     state.savingSettings = true
     try {
-        const payload = await request("/api/settings", {
+        const payload = await request("api/settings", {
             method: "PUT",
             headers: { "content-type": "application/json" },
             body: JSON.stringify(state.settings),
@@ -560,7 +515,7 @@ const livoxFields = () => {
             return
         }
         try {
-            showPlan(await postJson("/api/network/mid360", {
+            showPlan(await postJson("api/network/mid360", {
                 interface: interfaceName,
                 host_address: state.settings.livox.host_address,
             }))
@@ -655,7 +610,7 @@ const renderSensors = (sensors) => {
             button.addEventListener("click", async () => {
                 button.disabled = true
                 try {
-                    renderSensors(await postJson(`/api/sensors/${kind}/${action}`))
+                    renderSensors(await postJson(`api/sensors/${kind}/${action}`))
                 } catch (error) {
                     toast(error.message, true)
                     button.disabled = false
@@ -969,8 +924,6 @@ const applyStatus = (payload) => {
     element("removable-mounts").textContent = payload.removable_mounts.length > 0
         ? `Mounted: ${payload.removable_mounts.join(", ")}`
         : "No removable drive mounted."
-    state.access.password_required = payload.password_required
-    renderAccess()
     if (payload.urdf.report.present && state.urdfXml === null) {
         state.urdfXml = "present"
         loadUrdfViewer()
@@ -978,14 +931,16 @@ const applyStatus = (payload) => {
 }
 
 const refreshStatus = async () => {
-    applyStatus(await request("/api/status"))
+    applyStatus(await request("api/status"))
 }
 
 // -- sockets --------------------------------------------------------------
 
+/** A relative socket path (`ws/monitor`) against this page, so a prefix such as Desktop's /apps/<name>/ is kept. */
 const socketUrl = (path) => {
-    const scheme = location.protocol === "https:" ? "wss" : "ws"
-    return `${scheme}://${location.host}${path}`
+    const url = new URL(path, location.href)
+    url.protocol = url.protocol === "https:" ? "wss:" : "ws:"
+    return url.href
 }
 
 /** Reconnects forever; a handheld rig loses wifi constantly. */
@@ -1007,7 +962,7 @@ const keepSocketOpen = (path, onMessage, onState) => {
 
 const startMonitorSocket = () => {
     keepSocketOpen(
-        "/ws/monitor",
+        "ws/monitor",
         (event) => {
             const payload = JSON.parse(event.data)
             renderHealth(payload.health, payload.warning)
@@ -1030,7 +985,7 @@ const startMonitorSocket = () => {
 
 const startPreviewSocket = () => {
     const image = element("preview-image")
-    keepSocketOpen("/ws/preview", (event) => {
+    keepSocketOpen("ws/preview", (event) => {
         if (typeof event.data === "string") {
             return
         }
@@ -1050,7 +1005,7 @@ const startPreviewSocket = () => {
 // -- lidar view -----------------------------------------------------------
 
 /**
- * The live scan as points, thinned on the Pi (see `/ws/cloud`). Each frame is
+ * The live scan as points, thinned on the Pi (see the server's ws/cloud). Each frame is
  * a flat little-endian f32 array of x y z intensity, handed to one buffer
  * that is reused rather than rebuilt. The lidar is z-up and three.js is y-up,
  * so the axes are swapped on the way in, the same as the URDF viewer.
@@ -1062,14 +1017,14 @@ const loadCloudViewer = async (canvas) => {
     const renderer = new three.WebGLRenderer({ canvas, antialias: false })
     renderer.setPixelRatio(Math.min(devicePixelRatio, 2))
     const scene = new three.Scene()
-    scene.background = new three.Color(0x000000)
     const camera = new three.PerspectiveCamera(55, 1, 0.05, 200)
     camera.position.set(0, 4, 8)
     const controls = new OrbitControls(camera, canvas)
     controls.enableDamping = true
     controls.target.set(0, 0, 0)
-    scene.add(new three.GridHelper(20, 20, 0x333a45, 0x222831))
-    scene.add(new three.AxesHelper(0.5))
+    const axes = new three.AxesHelper(0.5)
+    scene.add(axes)
+    let grid = null
 
     const capacity = 8192
     const positions = new Float32Array(capacity * 3)
@@ -1093,16 +1048,60 @@ const loadCloudViewer = async (canvas) => {
     new ResizeObserver(resize).observe(frame)
     resize()
 
-    // Floor dark blue, head height yellow, above that white.
+    // Coloured by height: the theme's cold at the floor, its warm at head
+    // height, and its text colour above that, so the top stands out on the view.
+    let ramp = []
     const shade = (z, out) => {
-        const t = Math.min(Math.max((z + 1) / 3, 0), 1)
-        out[0] = 0.15 + 0.85 * t
-        out[1] = 0.25 + 0.6 * t
-        out[2] = 0.9 - 0.7 * t
+        const t = Math.min(Math.max((z + 1) / 3, 0), 1) * (ramp.length - 1)
+        const index = Math.min(Math.floor(t), ramp.length - 2)
+        const mix = t - index
+        const low = ramp[index]
+        const high = ramp[index + 1]
+        out[0] = low.r + (high.r - low.r) * mix
+        out[1] = low.g + (high.g - low.g) * mix
+        out[2] = low.b + (high.b - low.b) * mix
+    }
+
+    let shown = 0
+    const rgb = [0, 0, 0]
+    const paint = () => {
+        scene.background = new three.Color(themeColor("--dimos-desktop--view--bg").hex)
+        if (grid) {
+            scene.remove(grid)
+            grid.dispose()
+        }
+        grid = new three.GridHelper(
+            20,
+            20,
+            themeColor("--dimos-desktop--view--grid-major").hex,
+            themeColor("--dimos-desktop--view--grid").hex,
+        )
+        scene.add(grid)
+        axes.setColors(
+            new three.Color(themeColor("--dimos-desktop--robot--axis-x").hex),
+            new three.Color(themeColor("--dimos-desktop--robot--axis-y").hex),
+            new three.Color(themeColor("--dimos-desktop--robot--axis-z").hex),
+        )
+        ramp = [
+            themeColor("--dimos-desktop--primary--fg--cold"),
+            themeColor("--dimos-desktop--primary--fg--warm"),
+            themeColor("--dimos-desktop--primary--fg--normal"),
+        ]
+        // the points already on screen take the new ramp too (height is the y position)
+        for (let i = 0; i < shown; i++) {
+            shade(positions[i * 3 + 1], rgb)
+            colors[i * 3] = rgb[0]
+            colors[i * 3 + 1] = rgb[1]
+            colors[i * 3 + 2] = rgb[2]
+        }
+        geometry.attributes.color.needsUpdate = true
+        dirty = true
     }
 
     let paused = false
     let dirty = true
+    paint()
+    onThemeChange(paint)
     const draw = () => {
         requestAnimationFrame(draw)
         if (paused) {
@@ -1116,7 +1115,6 @@ const loadCloudViewer = async (canvas) => {
     }
     draw()
 
-    const rgb = [0, 0, 0]
     return {
         update(floats) {
             const count = Math.min(Math.floor(floats.length / 4), capacity)
@@ -1132,6 +1130,7 @@ const loadCloudViewer = async (canvas) => {
                 colors[i * 3 + 1] = rgb[1]
                 colors[i * 3 + 2] = rgb[2]
             }
+            shown = count
             geometry.setDrawRange(0, count)
             geometry.attributes.position.needsUpdate = true
             geometry.attributes.color.needsUpdate = true
@@ -1157,7 +1156,7 @@ const gpsStatusNames = { "-1": "no fix", "0": "fix", "1": "SBAS fix", "2": "RTK 
 
 const startGpsView = async () => {
     try {
-        gpsTrack.push(...await request("/api/gps/track"))
+        gpsTrack.push(...await request("api/gps/track"))
     } catch (error) {
         // An older binary has no track endpoint; the live readout still works.
     }
@@ -1234,9 +1233,17 @@ const ensureGpsMap = () => {
         delete element("gps-detail").dataset.offline
     })
     tiles.addTo(map)
-    const track = L.polyline([], { color: "#ffd60a", weight: 3 }).addTo(map)
-    const accuracy = L.circle([0, 0], { radius: 0, color: "#0a84ff", weight: 1, fillOpacity: 0.15 }).addTo(map)
-    const here = L.circleMarker([0, 0], { radius: 6, color: "#fff", weight: 2, fillColor: "#0a84ff", fillOpacity: 1 }).addTo(map)
+    const track = L.polyline([], { weight: 3 }).addTo(map)
+    const accuracy = L.circle([0, 0], { radius: 0, weight: 1, fillOpacity: 0.15 }).addTo(map)
+    const here = L.circleMarker([0, 0], { radius: 6, weight: 2, fillOpacity: 1 }).addTo(map)
+    const paint = () => {
+        const accent = themeColor("--dimos-desktop--primary--fg--accent").css
+        track.setStyle({ color: themeColor("--dimos-desktop--robot--path").css })
+        accuracy.setStyle({ color: accent, fillColor: accent })
+        here.setStyle({ color: themeColor("--dimos-desktop--primary--bg--page").css, fillColor: accent })
+    }
+    paint()
+    onThemeChange(paint)
     map.on("dragstart", () => {
         gpsFollowing = false
         element("gps-recenter").hidden = false
@@ -1293,7 +1300,7 @@ const startCloudView = () => {
         if (socket || !toggle.checked || document.hidden) {
             return
         }
-        const opened = new WebSocket(socketUrl("/ws/cloud"))
+        const opened = new WebSocket(socketUrl("ws/cloud"))
         opened.binaryType = "arraybuffer"
         socket = opened
         opened.addEventListener("message", (event) => {
@@ -1375,7 +1382,7 @@ const loadUrdfViewer = async () => {
     }
     let xml = ""
     try {
-        const response = await fetch("/api/urdf")
+        const response = await fetch("api/urdf")
         if (!response.ok) {
             host.textContent = "No URDF uploaded."
             return
@@ -1390,18 +1397,42 @@ const loadUrdfViewer = async () => {
     const width = host.clientWidth || 480
     const height = 280
     const scene = new three.Scene()
-    scene.background = new three.Color(0x11141a)
     const camera = new three.PerspectiveCamera(55, width / height, 0.01, 100)
     camera.position.set(0.9, 0.7, 0.9)
     camera.lookAt(0, 0, 0)
     const renderer = new three.WebGLRenderer({ antialias: true })
     renderer.setSize(width, height)
     host.append(renderer.domElement)
-    scene.add(new three.AmbientLight(0xffffff, 0.75))
-    const sun = new three.DirectionalLight(0xffffff, 0.9)
+    // uncoloured light (three's default), so the boxes show the theme's accent as it is
+    scene.add(new three.AmbientLight(undefined, 0.75))
+    const sun = new three.DirectionalLight(undefined, 0.9)
     sun.position.set(1, 2, 1)
     scene.add(sun)
-    scene.add(new three.GridHelper(2, 20, 0x333a45, 0x222831))
+    let grid = null
+    const boxMaterial = new three.MeshStandardMaterial()
+    const lineMaterial = new three.LineBasicMaterial()
+    const paint = () => {
+        // a viewer replaced by a newer upload has nothing left to repaint
+        if (!renderer.domElement.isConnected) {
+            return
+        }
+        scene.background = new three.Color(themeColor("--dimos-desktop--view--bg").hex)
+        if (grid) {
+            scene.remove(grid)
+            grid.dispose()
+        }
+        grid = new three.GridHelper(
+            2,
+            20,
+            themeColor("--dimos-desktop--view--grid-major").hex,
+            themeColor("--dimos-desktop--view--grid").hex,
+        )
+        scene.add(grid)
+        boxMaterial.color.setHex(themeColor("--dimos-desktop--primary--fg--accent").hex)
+        lineMaterial.color.setHex(themeColor("--dimos-desktop--primary--fg--muted").hex)
+    }
+    paint()
+    onThemeChange(paint)
 
     const document_ = new DOMParser().parseFromString(xml, "application/xml")
     const placements = new Map([["", new three.Vector3(0, 0, 0)]])
@@ -1442,7 +1473,7 @@ const loadUrdfViewer = async () => {
         const spot = positionOf(link, new Set())
         const box = new three.Mesh(
             new three.BoxGeometry(0.05, 0.05, 0.05),
-            new three.MeshStandardMaterial({ color: 0x4c9be8 }),
+            boxMaterial,
         )
         box.position.set(spot.x, spot.z, -spot.y)
         scene.add(box)
@@ -1455,7 +1486,7 @@ const loadUrdfViewer = async () => {
                 new three.Vector3(from.x, from.z, -from.y),
                 new three.Vector3(to.x, to.z, -to.y),
             ]),
-            new three.LineBasicMaterial({ color: 0x8899aa }),
+            lineMaterial,
         )
         scene.add(line)
     }
@@ -1481,7 +1512,7 @@ const loadUrdfViewer = async () => {
 const openSummarySheet = (file) => {
     openSheet(file.name, (body) => {
         body.append(make("p", "hint", "Reading the index..."))
-        request(`/api/recordings/${encodeURIComponent(file.name)}/summary`).then((summary) => {
+        request(`api/recordings/${encodeURIComponent(file.name)}/summary`).then((summary) => {
             body.textContent = ""
             const stats = make("dl", "stats")
             const pairs = [
@@ -1573,7 +1604,7 @@ const openFolderPicker = ({ title, lead, confirm, needBytes = 0, start = null, o
             if (lead) {
                 body.append(make("p", "hint", lead))
             }
-            const { volumes } = await request("/api/storage/volumes")
+            const { volumes } = await request("api/storage/volumes")
             const list = make("div", "picker")
             for (const volume of volumes) {
                 const item = make("button", "picker-item secondary")
@@ -1606,7 +1637,7 @@ const openFolderPicker = ({ title, lead, confirm, needBytes = 0, start = null, o
             body.textContent = ""
             let listing = null
             try {
-                listing = await request(`/api/storage/browse?path=${encodeURIComponent(path)}`)
+                listing = await request(`api/storage/browse?path=${encodeURIComponent(path)}`)
             } catch (error) {
                 body.append(make("p", "warning", error.message))
                 const back = make("button", "secondary", "Back to drives")
@@ -1644,7 +1675,7 @@ const openFolderPicker = ({ title, lead, confirm, needBytes = 0, start = null, o
                     return
                 }
                 try {
-                    const made = await postJson("/api/storage/folder", { parent: listing.path, name })
+                    const made = await postJson("api/storage/folder", { parent: listing.path, name })
                     showDirectory(made.path)
                 } catch (error) {
                     toast(error.message, true)
@@ -1683,7 +1714,7 @@ const openTransferSheet = (file, kind) => openFolderPicker({
     confirm: kind === "copy" ? "Copy here" : "Move here",
     needBytes: file.bytes,
     onPick: async (destination) => {
-        await postJson(`/api/recordings/${encodeURIComponent(file.name)}/${kind}`, { destination })
+        await postJson(`api/recordings/${encodeURIComponent(file.name)}/${kind}`, { destination })
         closeSheet()
         // The copy outlives any request, so it is watched from the Files tab
         // where the operator can leave it running.
@@ -1719,7 +1750,7 @@ const openRecordDirSheet = () => openFolderPicker({
 const watchMove = async () => {
     const box = element("transfer")
     while (true) {
-        const status = await request("/api/move")
+        const status = await request("api/move")
         box.hidden = !status.running
         if (status.running) {
             const done = status.copied_bytes + status.verified_bytes
@@ -1769,7 +1800,7 @@ const isConverted = (name) => name.endsWith(".viewable.mcap")
  */
 const watchConversion = async () => {
     while (true) {
-        const status = await request("/api/convert")
+        const status = await request("api/convert")
         const box = element("conversion")
         box.hidden = !status.running
         box.textContent = status.running
@@ -1792,7 +1823,7 @@ const watchConversion = async () => {
 }
 
 const refreshRecordings = async () => {
-    const files = await request("/api/recordings")
+    const files = await request("api/recordings")
     const host = element("recording-list")
     host.textContent = ""
     if (files.length === 0) {
@@ -1836,7 +1867,7 @@ const openFileSheet = (file) => {
         // A real link, so the browser streams it to disk instead of buffering a
         // gigabyte inside the tab.
         const download = make("a", "button secondary action")
-        download.href = `/api/recordings/${encodeURIComponent(file.name)}/download`
+        download.href = `api/recordings/${encodeURIComponent(file.name)}/download`
         download.setAttribute("download", file.name)
         download.append(make("span", "", "Download"))
         download.append(make("span", "action-detail", "Save the .mcap to this device."))
@@ -1860,7 +1891,7 @@ const openFileSheet = (file) => {
                     return
                 }
                 try {
-                    await postJson(`/api/recordings/${encodeURIComponent(file.name)}/rename`, { name: wanted.trim() + suffix })
+                    await postJson(`api/recordings/${encodeURIComponent(file.name)}/rename`, { name: wanted.trim() + suffix })
                     closeSheet()
                     refreshRecordings()
                 } catch (error) {
@@ -1871,7 +1902,7 @@ const openFileSheet = (file) => {
         if (!isConverted(file.name)) {
             const convert = action("secondary", "Post process", "Re-encode every image stream into something Foxglove and rerun can both draw: png colour and infrared, raw 16-bit depth. Lossless, and replaces this file in place — only if every frame decodes.")
             const start = (reclaim) =>
-                postJson(`/api/recordings/${encodeURIComponent(file.name)}/convert${reclaim ? "?reclaim=true" : ""}`)
+                postJson(`api/recordings/${encodeURIComponent(file.name)}/convert${reclaim ? "?reclaim=true" : ""}`)
             convert.addEventListener("click", async () => {
                 convert.disabled = true
                 try {
@@ -1914,7 +1945,7 @@ const openFileSheet = (file) => {
                 return
             }
             try {
-                await request(`/api/recordings/${encodeURIComponent(file.name)}`, { method: "DELETE" })
+                await request(`api/recordings/${encodeURIComponent(file.name)}`, { method: "DELETE" })
                 closeSheet()
                 refreshRecordings()
             } catch (error) {
@@ -1940,12 +1971,6 @@ const showTab = (name) => {
     // blank for up to a second without this.
     if (name === "monitor") {
         renderCharts()
-    }
-    // Nothing else re-reads it: the status payload only arrives on a mutation,
-    // so a password set from a second browser would leave this pill lying until
-    // the page was reloaded.
-    if (name === "system") {
-        refreshAccess()
     }
     // In the address bar so a reload — which a rig on bad wifi gets a lot of —
     // comes back to the tab the operator was on rather than to the top.
@@ -1975,10 +2000,10 @@ const wire = () => {
         button.disabled = true
         try {
             if (state.recording.active) {
-                renderRecording(await postJson("/api/record/stop"))
+                renderRecording(await postJson("api/record/stop"))
             } else {
                 const name = element("recording-name").value.trim()
-                renderRecording(await postJson("/api/record/start", name ? { name } : {}))
+                renderRecording(await postJson("api/record/start", name ? { name } : {}))
             }
         } catch (error) {
             toast(error.message, true)
@@ -2003,13 +2028,6 @@ const wire = () => {
         bindSettingControl(control)
     }
 
-    element("access-change").addEventListener("click", openAccessSheet)
-    element("access-forget").addEventListener("click", async () => {
-        localStorage.removeItem(PASSWORD_KEY)
-        await refreshAccess()
-        toast("password forgotten on this browser")
-    })
-
     element("urdf-file").addEventListener("change", async (event) => {
         const file = event.target.files[0]
         if (!file) {
@@ -2019,8 +2037,8 @@ const wire = () => {
         try {
             // Inspected first so a tree that would break is reported against the
             // file the operator just chose, not the one already saved.
-            renderUrdf(await request("/api/urdf/inspect", { method: "POST", body: xml }))
-            renderUrdf(await request("/api/urdf", { method: "PUT", body: xml }))
+            renderUrdf(await request("api/urdf/inspect", { method: "POST", body: xml }))
+            renderUrdf(await request("api/urdf", { method: "PUT", body: xml }))
             state.urdfXml = xml
             loadUrdfViewer()
             refreshStatus()
@@ -2031,7 +2049,7 @@ const wire = () => {
 
     element("urdf-clear").addEventListener("click", async () => {
         try {
-            renderUrdf(await request("/api/urdf", { method: "PUT", body: "" }))
+            renderUrdf(await request("api/urdf", { method: "PUT", body: "" }))
             state.urdfXml = null
             element("urdf-viewer").textContent = "No URDF uploaded."
             refreshStatus()
@@ -2043,7 +2061,7 @@ const wire = () => {
     element("save-password").addEventListener("click", async () => {
         const field = element("sudo-password")
         try {
-            const result = await postJson("/api/password", { password: field.value })
+            const result = await postJson("api/password", { password: field.value })
             // Cleared from the DOM immediately; it lives in the server's memory now.
             field.value = ""
             element("password-state").textContent = result.has_password ? "held" : "not set"
@@ -2056,18 +2074,11 @@ const wire = () => {
 
     element("mount-usb").addEventListener("click", async () => {
         try {
-            const outcome = await postJson("/api/usb/mount")
+            const outcome = await postJson("api/usb/mount")
             showPlan(outcome)
             refreshStatus()
         } catch (error) {
             toast(error.message, true)
-        }
-    })
-
-    element("terminal-run").addEventListener("click", runTerminal)
-    element("terminal-line").addEventListener("keydown", (event) => {
-        if (event.key === "Enter") {
-            runTerminal()
         }
     })
 }
@@ -2090,41 +2101,21 @@ const showPlan = (outcome) => {
     if (outcome.failed) {
         lines.push(`failed: ${outcome.failed}`)
     }
-    element("terminal-output").textContent = lines.join("\n")
-    showTab("system")
-    element("terminal-card").open = true
-    toast(outcome.failed ? `failed: ${outcome.failed}` : "done", Boolean(outcome.failed))
-}
-
-const runTerminal = async () => {
-    const line = element("terminal-line").value.trim()
-    if (!line) {
-        return
-    }
-    const output = element("terminal-output")
-    output.textContent = "running..."
-    try {
-        const result = await postJson("/api/terminal", {
-            line,
-            as_root: element("terminal-root").checked,
-        })
-        const parts = []
-        if (result.stdout) {
-            parts.push(result.stdout)
+    // Each command, its exit status and what it printed, in a sheet over
+    // whatever tab the press came from.
+    openSheet(outcome.failed ? "Failed" : "Done", (body) => {
+        if (outcome.failed) {
+            body.append(make("p", "warning", `failed: ${outcome.failed}`))
         }
-        if (result.stderr) {
-            parts.push(result.stderr)
-        }
-        parts.push(`exit ${result.exit_code}`)
-        output.textContent = parts.join("\n")
-    } catch (error) {
-        output.textContent = error.message
-    }
+        body.append(make("pre", "plan-output", lines.join("\n") || "nothing to do"))
+    })
 }
 
 // -- start ----------------------------------------------------------------
 
 const start = async () => {
+    followSkin()
+    watchTheme()
     wire()
     const requested = location.hash.replace("#", "")
     if (knownTab(requested)) {
@@ -2132,11 +2123,10 @@ const start = async () => {
     }
     try {
         await refreshStatus()
-        await refreshAccess()
         await refreshRecordings()
         // A move started from another browser, or before this page was opened,
         // should still show its progress here.
-        const transfer = await request("/api/move")
+        const transfer = await request("api/move")
         if (transfer.running) {
             watchMove()
         }
