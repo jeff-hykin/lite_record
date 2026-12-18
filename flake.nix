@@ -532,7 +532,7 @@
                     default = nativeC2N;
                     dimosApp = dimosAppFor nativeC2N;
                     # The Pi's: cross-built here, copied into the app's ./result there (nothing builds on the Pi).
-                    dimosApp-linux-arm64 = dimosAppFor linuxArm64C2N;
+                    dimosApp-aarch64-linux = dimosAppFor linuxArm64C2N;
 
                     linux-x86 = linuxX86C2N;
                     linux-x86-musl = linuxX86MuslC2N;
