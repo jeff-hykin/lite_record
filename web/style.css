@@ -31,9 +31,11 @@ html {
     background: var(--dimos-desktop--primary--bg--page);
 }
 
+/* theme.css paints the skin's backdrop (an image in some skins) on body, so body fills the window */
 body {
+    box-sizing: border-box;
+    min-height: 100vh;
     margin: 0;
-    background: var(--dimos-desktop--primary--bg--page);
     color: var(--dimos-desktop--primary--fg--normal);
     font: 14px/1.5 var(--dimos-desktop--font--body);
     padding: var(--inset-top) var(--inset-right) calc(var(--step) + var(--inset-bottom)) var(--inset-left);
@@ -1418,3 +1420,7 @@ body.is-recording .chrome {
         padding: 0 var(--step);
     }
 }
+
+/* a switch's caption says which way it is */
+.check input:checked + .switch-state::after { content: "On"; }
+.check input:not(:checked) + .switch-state::after { content: "Off"; }
