@@ -82,8 +82,6 @@ pub struct AppState {
     /// password above: that one is a credential this program *uses*, this one
     /// decides who may ask it to.
     access: Arc<Mutex<Access>>,
-    /// The port this is served on, which the phone handshake's objects name.
-    pub http_port: u16,
 }
 
 impl AppState {
@@ -97,7 +95,6 @@ impl AppState {
             conversion: Arc::new(Mutex::new(None)),
             transfer: Arc::new(Mutex::new(None)),
             access: Arc::new(Mutex::new(Access::load(&access))),
-            http_port: 8099,
         }
     }
 
@@ -139,8 +136,6 @@ pub fn router(state: AppState) -> Router {
         .route("/vendor/leaflet.css", get(leaflet_stylesheet))
         .route("/healthz", get(|| async { "ok" }))
         .route("/api/status", get(status))
-        .route("/api/device", get(device))
-        .route("/api/wifi_direct", get(wifi_direct))
         .route("/api/settings", put(put_settings))
         .route("/api/recordings", get(recordings))
         .route("/api/recordings/{name}", delete(remove_recording))
@@ -170,21 +165,6 @@ pub fn router(state: AppState) -> Router {
         .route("/ws/cloud", get(cloud_socket))
         .route("/api/gps/track", get(gps_track))
         .with_state(state)
-}
-
-/// The Bluetooth handshake's device object (src/handshake.rs).
-async fn device(State(state): State<AppState>) -> axum::Json<serde_json::Value> {
-    axum::Json(crate::handshake::device_info(state.http_port))
-}
-
-/// The Bluetooth handshake's Wi-Fi Direct object, passphrase included, as over Bluetooth.
-async fn wifi_direct(State(state): State<AppState>) -> axum::Json<serde_json::Value> {
-    let port = state.http_port;
-    // `iw phy` is a subprocess
-    let status = tokio::task::spawn_blocking(move || crate::wifi_direct::status(port)).await.unwrap_or_else(|_| {
-        crate::wifi_direct::WifiDirect::Unavailable { reason: "couldn't look".into() }
-    });
-    axum::Json(crate::handshake::wifi_direct_info(&status))
 }
 
 async fn index() -> Response {

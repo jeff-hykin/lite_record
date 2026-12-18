@@ -142,7 +142,7 @@ impl Access {
     }
 }
 
-pub(crate) fn random_bytes(count: usize) -> Result<Vec<u8>> {
+fn random_bytes(count: usize) -> Result<Vec<u8>> {
     let mut bytes = vec![0u8; count];
     std::fs::File::open("/dev/urandom")
         .context("no /dev/urandom to draw a salt from")?

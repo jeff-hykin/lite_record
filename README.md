@@ -266,44 +266,6 @@ Worth knowing when hunting for a rig on a LAN: **absent from ARP is much stronge
 than absent from ping**, because a host answers ARP even when it drops ICMP. Sweep the
 subnet, then filter `arp -an` by the vendor prefix — a Pi 5 is `2c:cf:67` or `d8:3a:dd`.
 
-## Phone app / Wi-Fi Direct
-
-On Linux, lite_record speaks dimos-desktop's Bluetooth handshake (dimos-desktop's
-`docs/bluetooth_handshake.md`), so the dimos phone app finds the rig over Bluetooth LE and
-reaches this web server over a Wi-Fi Direct group, whatever network the rig is on.
-
-```sh
-lite_record wifi-direct setup    # as the user lite_record runs as; asks for sudo
-lite_record wifi-direct status   # what a phone is handed right now
-lite_record wifi-direct remove   # undoes setup
-```
-
-`setup` makes the group's passphrase once (`lite_record_wifi_direct.json` beside the
-settings file, so a phone that joined once joins again) and installs, with sudo,
-`lite_record-wifi-direct.service`: `lite_record wifi-direct host` as root, which starts a
-persistent group `DIRECT-xy-<hostname>` through wpa_supplicant's P2P device
-(`/run/wpa_supplicant/p2p-dev-*`), puts 192.168.49.1/24 on it, answers DHCP there and
-writes `/run/lite_record-wifi-direct.json`. It also installs
-`/etc/dbus-1/system.d/lite_record-wifi-direct.conf`, which keeps NetworkManager from
-removing a group it didn't start (so NetworkManager's own Wi-Fi Direct can't be used while
-it is there). The normal Wi-Fi stays up beside the group, on a radio whose `iw phy`
-interface combinations allow a P2P-GO beside a station (a Pi 5's do).
-
-What is advertised: service UUID `d5ba0d28-37aa-48e4-8f99-234b761afb38`, every 100-152 ms,
-with manufacturer data (company `0xFFFF`: format version and a Wi-Fi Direct bit,
-SHA-256(machine-id)[..4], kind 255) and two read-only characteristics, also served over
-HTTP:
-
-- `01dfaaa8-…` / `GET /api/wifi_direct`: `{"v":1,"available":true,"ssid","passphrase","freq","host":"192.168.49.1","port":8099}`,
-  or `{"v":1,"available":false,"reason":"…"}`.
-- `0e54d7e2-…` / `GET /api/device`: `{"v":1,"kind":"recorder","app":"lite_record","name":<hostname>,"machine_id":<from /etc/machine-id>,"version","http_port"}`.
-
-The server binds `0.0.0.0` by default, which already covers the group's address. With no
-bluetoothd, no adapter or Bluetooth off, lite_record says so once and runs on;
-`--no-bluetooth` turns the handshake off. Anyone in Bluetooth range can read the
-passphrase, which only lets them join the link: the page's own password still guards the
-system commands.
-
 ## The web UI
 
 - **Record** — starts and stops one mcap file, and shows its size and message count while
