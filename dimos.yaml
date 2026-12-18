@@ -159,8 +159,6 @@ frontend:
         --dimos-desktop--heading--font: app and card titles
         --dimos-desktop--heading--color: app, card and sheet titles
         --dimos-desktop--heading--shadow: heading glow
-        --dimos-desktop--text--display-case: app title case
-        --dimos-desktop--text--display-track: app title letter spacing
         --dimos-desktop--text--label-case: label and tab case
         --dimos-desktop--text--label-track: label and tab letter spacing
         --dimos-desktop--text--button-track: button letter spacing
