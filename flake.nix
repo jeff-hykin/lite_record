@@ -3,6 +3,8 @@
 
     inputs = {
         nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+        # nixos-unstable dropped Intel Macs (26.11), so x86_64-darwin builds from the last release that has them
+        nixpkgs-intel-mac.url = "github:NixOS/nixpkgs/nixos-25.11";
         rust-overlay.url = "github:oxalica/rust-overlay";
         rust-overlay.inputs.nixpkgs.follows = "nixpkgs";
         # GTSAM, for the loop-closure feature. Native only: it does not cross-build,
@@ -10,15 +12,16 @@
         gtsam_shim.url = "github:jeff-hykin/gtsam_shim";
     };
 
-    outputs = { self, nixpkgs, rust-overlay, gtsam_shim }:
+    outputs = { self, nixpkgs, nixpkgs-intel-mac, rust-overlay, gtsam_shim }:
         let
             systems = [ "x86_64-linux" "aarch64-linux" "x86_64-darwin" "aarch64-darwin" ];
             forEachSystem = function: nixpkgs.lib.genAttrs systems (system: function system);
+            nixpkgsFor = system: if system == "x86_64-darwin" then nixpkgs-intel-mac else nixpkgs;
         in
         {
             packages = forEachSystem (system:
                 let
-                    pkgs = import nixpkgs { inherit system; overlays = [ (import rust-overlay) ]; };
+                    pkgs = import (nixpkgsFor system) { inherit system; overlays = [ (import rust-overlay) ]; };
 
                     # One pinned toolchain for every build here, carrying both musl
                     # targets so the cross builds do not need a second rustc.
@@ -35,7 +38,7 @@
                     };
 
                     # Imported only for their musl cross toolchains, not to build anything.
-                    crossPkgsFor = config: import nixpkgs { inherit system; crossSystem.config = config; };
+                    crossPkgsFor = config: import (nixpkgsFor system) { inherit system; crossSystem.config = config; };
 
                     # Listed rather than taken as `./.`, because a plain path copies
                     # the multi-gigabyte `target/` into the store on every build and
@@ -581,7 +584,7 @@
 
             devShells = forEachSystem (system:
                 let
-                    pkgs = import nixpkgs { inherit system; overlays = [ (import rust-overlay) ]; };
+                    pkgs = import (nixpkgsFor system) { inherit system; overlays = [ (import rust-overlay) ]; };
                     gtsam = gtsam_shim.packages.${system}.gtsam;
                     gtsamEnv = gtsam_shim.lib.${system}.buildEnv;
                     rustToolchain = pkgs.rust-bin.stable.latest.default.override {
@@ -593,7 +596,7 @@
                         extensions = [ "rust-src" "rust-analyzer" ];
                     };
                     linkerFor = config:
-                        let crossPkgs = import nixpkgs { inherit system; crossSystem.config = config; };
+                        let crossPkgs = import (nixpkgsFor system) { inherit system; crossSystem.config = config; };
                         in "${crossPkgs.stdenv.cc}/bin/${crossPkgs.stdenv.cc.targetPrefix}cc";
                 in
                 {
