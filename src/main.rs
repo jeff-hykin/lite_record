@@ -768,6 +768,9 @@ fn desktop_app() -> Option<DesktopApp> {
 /// Pi is busy. Lowering nice needs CAP_SYS_NICE or a RLIMIT_NICE that allows it (`LimitNICE=` on the service
 /// manager); without either the recorder runs at normal priority and says so.
 const RECORDER_NICE: libc::c_int = -10;
+/// What the old system unit's OOMScoreAdjust was: the kernel kills other processes first when memory runs out.
+#[cfg(target_os = "linux")]
+const RECORDER_OOM_SCORE_ADJ: i32 = -500;
 
 /// Runs before any thread starts: on Linux both priorities are per thread, and new threads inherit them.
 #[cfg(unix)]
@@ -791,6 +794,11 @@ fn raise_priority() {
                 eprintln!("warning: normal I/O priority ({})", std::io::Error::last_os_error());
             }
         }
+    }
+    // Lowering needs CAP_SYS_RESOURCE, or a privileged ancestor that set the floor (the user@ unit's OOMScoreAdjust).
+    #[cfg(target_os = "linux")]
+    if let Err(error) = std::fs::write("/proc/self/oom_score_adj", RECORDER_OOM_SCORE_ADJ.to_string()) {
+        eprintln!("warning: normal OOM score (oom_score_adj {RECORDER_OOM_SCORE_ADJ} refused: {error})");
     }
 }
 
