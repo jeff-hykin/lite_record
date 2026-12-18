@@ -441,6 +441,9 @@ fn read_temperature() -> Option<f64> {
 }
 
 pub fn free_bytes(directory: &Path) -> Option<u64> {
+    // The recording directory is only made by the first recording, and until
+    // then its free space is the free space of the folder it will be made in.
+    let directory = directory.ancestors().find(|ancestor| ancestor.exists())?;
     let path = std::ffi::CString::new(directory.as_os_str().as_encoded_bytes()).ok()?;
     let mut stats: libc::statvfs = unsafe { std::mem::zeroed() };
     // SAFETY: `path` is a valid NUL-terminated string and `stats` is a

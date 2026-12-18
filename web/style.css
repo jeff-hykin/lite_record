@@ -128,6 +128,7 @@ a {
     display: flex;
     align-items: center;
     gap: var(--step);
+    flex: 1 1 auto;
     min-width: 0;
 }
 
@@ -135,6 +136,15 @@ a {
     font: 500 12px var(--dimos-desktop--font--mono);
     font-variant-numeric: tabular-nums;
     color: var(--dimos-desktop--primary--fg--danger);
+}
+
+.storage-left {
+    font: 500 12px var(--dimos-desktop--font--mono);
+    font-variant-numeric: tabular-nums;
+    color: var(--dimos-desktop--primary--fg--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
 .dot {
@@ -645,6 +655,7 @@ button.danger:hover {
 }
 
 button.record {
+    flex: none;
     min-width: 9.5rem;
 }
 

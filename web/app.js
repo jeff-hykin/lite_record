@@ -624,6 +624,41 @@ const renderSensors = (sensors) => {
     }
 }
 
+const minutesToText = (minutes) => {
+    if (minutes < 60) {
+        return `${Math.floor(minutes)} min`
+    }
+    const hours = Math.floor(minutes / 60)
+    return `${hours} h ${Math.floor(minutes - hours * 60)} min`
+}
+
+/**
+ * Free space where recordings go, and how long it lasts at the rate the disk
+ * is filling (the running recording's, or the last one's while idle).
+ */
+const renderStorageLeft = (freeBytes, bytesPerSecond) => {
+    if (freeBytes !== undefined) {
+        state.diskFreeBytes = freeBytes
+    }
+    if (bytesPerSecond !== undefined) {
+        state.writeRate = bytesPerSecond
+    }
+    const label = element("storage-left")
+    const free = state.diskFreeBytes
+    label.hidden = free === null || free === undefined
+    if (label.hidden) {
+        return
+    }
+    const rate = state.writeRate
+    const minutes = rate ? free / rate / 60 : null
+    label.textContent = minutes === null
+        ? `${bytesToText(free)} free`
+        : `${bytesToText(free)} · ${minutesToText(minutes)} left`
+    label.title = `${bytesToText(free)} free` + (rate
+        ? `, ${minutesToText(minutes)} at ${bytesToText(rate * 60)}/min${state.recording.active ? "" : " (the last recording's rate)"}`
+        : ", no recording yet to measure the rate from")
+}
+
 const renderRecording = (recording) => {
     // The list below is not polled, so this is what puts a finished recording in
     // it. Doing it here rather than in the stop handler covers every way a
@@ -910,6 +945,7 @@ const applyStatus = (payload) => {
     renderRecordDir()
     renderSensors(payload.sensors)
     renderRecording(payload.recording)
+    renderStorageLeft(payload.disk_free_bytes, payload.write_rate)
     renderStreams(payload.streams)
     renderPreviewTopics(payload.preview_topics, payload.preview_topic)
     renderUrdf(payload.urdf)
@@ -974,6 +1010,7 @@ const startMonitorSocket = () => {
             }
             renderStreams(payload.streams)
             renderRecording(payload.recording)
+            renderStorageLeft(payload.health.disk_free_bytes, payload.write_rate)
             renderSensors(payload.sensors)
             renderGps(payload.gps ?? null)
         },

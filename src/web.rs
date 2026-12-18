@@ -249,6 +249,8 @@ fn status_payload(state: &AppState) -> serde_json::Value {
         "settings": settings,
         "sensors": state.hub.sensor_status(),
         "recording": state.hub.recording_status(),
+        "write_rate": state.hub.write_rate(),
+        "disk_free_bytes": state.hub.health().disk_free_bytes,
         "streams": state.hub.stream_stats(),
         "preview_topics": state.hub.preview_topics(),
         // Which settings field switches each topic off, so a stream row can
@@ -1067,6 +1069,7 @@ async fn run_monitor_socket(socket: WebSocket, state: AppState) {
                 "history": unsent.then_some(history),
                 "streams": writer_state.hub.stream_stats(),
                 "recording": writer_state.hub.recording_status(),
+                "write_rate": writer_state.hub.write_rate(),
                 "sensors": writer_state.hub.sensor_status(),
                 "gps": writer_state.hub.gps_latest(),
             })

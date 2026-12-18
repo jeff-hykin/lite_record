@@ -114,6 +114,20 @@ impl Default for Settings {
     }
 }
 
+/// A recording shorter than this is mostly its start-up burst (intrinsics,
+/// static transforms, the first keyframes) and says little about the rate.
+const RATE_MIN_SECONDS: f64 = 10.0;
+
+fn rate_file(settings_file: &std::path::Path) -> PathBuf {
+    settings_file.with_file_name("recording_rate.json")
+}
+
+fn read_rate(file: &std::path::Path) -> Option<f64> {
+    let text = std::fs::read_to_string(file).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    value["bytes_per_second"].as_f64().filter(|rate| *rate > 0.0)
+}
+
 fn default_urdf_xml() -> Option<String> {
     Some(include_str!("../assets/handheld_recorder.urdf").to_string())
 }
@@ -389,6 +403,9 @@ pub struct Hub {
     /// want this frame?" without contending for the recorder lock.
     recording_active: AtomicBool,
     last_status: Mutex<RecordingStatus>,
+    /// The last finished recording's average write rate, kept on disk so the
+    /// page can say how many minutes the disk holds before anything is started.
+    last_rate: Mutex<Option<f64>>,
     rates: Mutex<BTreeMap<String, RateCounter>>,
     /// Frames the pipeline shed before they reached the encoder.
     pipeline_dropped: Mutex<BTreeMap<String, u64>>,
@@ -464,6 +481,7 @@ impl Hub {
     pub fn new(settings: Settings, settings_file: PathBuf) -> Arc<Self> {
         let (encode_senders, encode_receivers): (Vec<_>, Vec<_>) =
             (0..encode_worker_count()).map(|_| bounded(ENCODE_QUEUE_DEPTH)).unzip();
+        let last_rate = read_rate(&rate_file(&settings_file));
         let hub = Arc::new(Hub {
             preview_wanted: AtomicBool::new(settings.preview_enabled),
             settings: RwLock::new(settings),
@@ -472,6 +490,7 @@ impl Hub {
             recorder: Mutex::new(None),
             recording_active: AtomicBool::new(false),
             last_status: Mutex::new(record::idle_status()),
+            last_rate: Mutex::new(last_rate),
             rates: Mutex::new(BTreeMap::new()),
             pipeline_dropped: Mutex::new(BTreeMap::new()),
             shed_baseline: Mutex::new(BTreeMap::new()),
@@ -1234,7 +1253,25 @@ impl Hub {
         };
         let status = self.with_shed_frames(recorder.finish()?);
         *self.last_status.lock().unwrap() = status.clone();
+        if status.seconds >= RATE_MIN_SECONDS && status.bytes > 0 {
+            let rate = status.bytes as f64 / status.seconds;
+            *self.last_rate.lock().unwrap() = Some(rate);
+            let file = rate_file(&self.settings_file);
+            if let Err(error) = std::fs::write(&file, serde_json::json!({ "bytes_per_second": rate }).to_string()) {
+                eprintln!("writing {}: {error}", file.display());
+            }
+        }
         Ok(status)
+    }
+
+    /// Bytes a second the disk is filling at: the running recording's average,
+    /// or the last finished one's while idle.
+    pub fn write_rate(&self) -> Option<f64> {
+        let status = self.recording_status();
+        if status.active && status.seconds >= RATE_MIN_SECONDS && status.bytes > 0 {
+            return Some(status.bytes as f64 / status.seconds);
+        }
+        *self.last_rate.lock().unwrap()
     }
 
     /// A frame shed on the way to an encode worker never reaches the recorder,
