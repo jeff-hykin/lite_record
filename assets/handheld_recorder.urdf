@@ -92,6 +92,8 @@
     <link name="livox_link"/>
     <link name="camera_link"/>
     <link name="orbbec_link"/>
+    <link name="orbbec_color_optical_frame"/>
+    <link name="orbbec_imu_frame"/>
 
     <!-- The Mid-360's own frames. lite_record publishes these as identity
          because the lidar reports no extrinsics of its own, so they have to be
@@ -238,6 +240,19 @@
     <joint name="orbbec_joint" type="fixed">
         <parent link="camera_link"/>
         <child link="orbbec_link"/>
+        <origin xyz="0 0 0" rpy="0 0 0"/>
+    </joint>
+
+    <!-- Placeholders at the depth origin until the 335L's factory extrinsics
+         are copied in; a frame placed here overrides the camera's own edge. -->
+    <joint name="orbbec_color_joint" type="fixed">
+        <parent link="orbbec_link"/>
+        <child link="orbbec_color_optical_frame"/>
+        <origin xyz="0 0 0" rpy="0 0 0"/>
+    </joint>
+    <joint name="orbbec_imu_joint" type="fixed">
+        <parent link="orbbec_link"/>
+        <child link="orbbec_imu_frame"/>
         <origin xyz="0 0 0" rpy="0 0 0"/>
     </joint>
 

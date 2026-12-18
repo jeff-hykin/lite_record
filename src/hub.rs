@@ -1054,7 +1054,8 @@ impl Hub {
                 .map(|backend| backend.body_transforms())
                 .unwrap_or_default();
             if !measured.is_empty() {
-                transforms.extend(measured);
+                // A URDF that places a frame is the operator overriding the factory edge.
+                transforms.extend(measured.into_iter().filter(|edge| !placed_by_urdf.contains(&edge.child_frame_id)));
                 continue;
             }
             for stream in streams {
