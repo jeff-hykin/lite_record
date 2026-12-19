@@ -189,7 +189,16 @@ fn solve(cache: &Path, out: &Path) -> Result<()> {
     }
     let started = std::time::Instant::now();
     let mut report = loop_closure::Report::default();
-    loop_closure::solve(&mut estimate, &mut spool, &glimpses, &options(), &mut report, &Gauge::new())?;
+    let mut correct = loop_closure::pipeline_options(&options());
+    if let Ok(patch) = std::env::var("LC_STITCH") {
+        let mut value = serde_json::to_value(&correct.stitch)?;
+        for (key, v) in serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&patch)? {
+            value[key] = v;
+        }
+        correct.stitch = serde_json::from_value(value)?;
+        eprintln!("experiment: stitch options {patch}");
+    }
+    loop_closure::solve_with(&mut estimate, &mut spool, &glimpses, &options(), correct, &mut report, &Gauge::new())?;
     eprintln!("solve: {:.0}s", started.elapsed().as_secs_f64());
     eprintln!("start: {} ({})", report.start.kind, report.start.reason);
     for note in &report.notes {
@@ -204,7 +213,7 @@ fn solve(cache: &Path, out: &Path) -> Result<()> {
     std::fs::write(out.join("closures.txt"), lines)?;
     let mut lines = String::new();
     for c in &report.tried {
-        lines += &format!("{:.1} {:.1} {:.3} {:.3}\n", c.first_ts - t0, c.second_ts - t0, c.fitness, c.rmse_m);
+        lines += &format!("{:.1} {:.1} {:.3} {:.3} {:.2}\n", c.first_ts - t0, c.second_ts - t0, c.fitness, c.rmse_m, c.yank_m);
     }
     std::fs::write(out.join("pairs.txt"), lines)?;
     let corrected = loop_closure::lidar_trajectory(&estimate);
@@ -237,6 +246,85 @@ fn rerender(cache: &Path, tum: &Path, out: &Path) -> Result<()> {
     render(&mut spool, &loop_closure::lidar_trajectory(&estimate), out)
 }
 
+/// Two keyframes' submaps (±`half` s of scans each, in their own body frames through the raw odometry), registered
+/// coarse to fine from the relative pose `tum` gives them; prints the result and writes a top-down overlay
+/// (target white, source red before, green after).
+fn pair(cache: &Path, tum: &Path, t1: f64, t2: f64, half: f64, out: &Path) -> Result<()> {
+    let (estimate, _) = load(cache)?;
+    let raw = loop_closure::lidar_trajectory(&estimate);
+    let t0 = raw[0].0;
+    let text = std::fs::read_to_string(tum)?;
+    let lidar_in_imu = loop_closure::iso_of(&estimate.lidar_in_imu);
+    let corrected: Vec<(f64, Iso)> = text
+        .lines()
+        .map(|line| {
+            let v: Vec<f64> = line.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+            (v[0], mapping::tf::iso([v[1], v[2], v[3]], [v[4], v[5], v[6], v[7]]) * lidar_in_imu)
+        })
+        .collect();
+    let (a, b) = (t0 + t1, t0 + t2);
+    let raw_a = mapping::correct::pose_at(&raw, a).context("t1 outside")?;
+    let raw_b = mapping::correct::pose_at(&raw, b).context("t2 outside")?;
+    let (mut pa, mut pb) = (Vec::new(), Vec::new());
+    let mut spool = Spool::reopen(&cache.join("spool.bin"))?;
+    spool.for_each(|log_time, data| {
+        let cloud = lite_record::cdr::decode_point_cloud2(data)?;
+        let stamp = cloud.header.stamp_nanos();
+        let ts = if stamp == 0 { log_time } else { stamp } as f64 * 1e-9;
+        for (center, base, sink) in [(a, raw_a, &mut pa), (b, raw_b, &mut pb)] {
+            if (ts - center).abs() > half {
+                continue;
+            }
+            let Some(pose) = mapping::correct::pose_at(&raw, ts) else { continue };
+            let into = base.inverse() * pose;
+            for p in lite_record::heatmap::cloud_points(&cloud)? {
+                let q = into * nalgebra::Point3::new(p[0] as f64, p[1] as f64, p[2] as f64);
+                sink.push([q.x, q.y, q.z]);
+            }
+        }
+        Ok(())
+    })?;
+    let options = mapping::correct::StitchOptions::default();
+    let target = mapping::stitch::Submap::new(mapping::stitch::o3d_voxel_downsample(&pa, options.icp_voxel_m), 0.5, 30);
+    let source = mapping::stitch::o3d_voxel_downsample(&pb, options.icp_voxel_m);
+    let ca = mapping::correct::pose_at(&corrected, a).context("a")?;
+    let cb = mapping::correct::pose_at(&corrected, b).context("b")?;
+    let guess = ca.inverse() * cb;
+    let single = mapping::stitch::icp_point_to_plane(&source, &target, &guess, options.icp_max_corr_m, 30);
+    let coarse = single;
+    for (name, r) in [("single", single)] {
+        let d = guess.inverse() * r.transform;
+        eprintln!("{name}: fitness {:.3} rmse {:.3} correction t [{:.2} {:.2} {:.2}] yaw {:.2} deg", r.fitness, r.inlier_rmse, d.translation.x, d.translation.y, d.translation.z, d.rotation.euler_angles().2.to_degrees());
+    }
+    let (_, _, heading) = ca.rotation.euler_angles();
+    eprintln!("target heading in world {:.0} deg; target {} pts, source {} pts", heading.to_degrees(), target.len(), source.len());
+    // top-down overlay in the target frame, 5 cm cells, 40 m square
+    let (size, cell) = (800usize, 0.05);
+    let mut pixels = vec![0u8; size * size * 3];
+    let plot = |p: &[f64; 3], colour: [u8; 3], pixels: &mut Vec<u8>| {
+        let (x, y) = ((p[0] / cell) as i64 + size as i64 / 2, size as i64 / 2 - (p[1] / cell) as i64);
+        if x >= 0 && y >= 0 && (x as usize) < size && (y as usize) < size && p[2] > -1.0 && p[2] < 2.5 {
+            let i = (y as usize * size + x as usize) * 3;
+            for c in 0..3 {
+                pixels[i + c] = pixels[i + c].max(colour[c]);
+            }
+        }
+    };
+    for p in &target.points {
+        plot(p, [200, 200, 200], &mut pixels);
+    }
+    for (transform, colour) in [(guess, [255u8, 0, 0]), (coarse.transform, [0, 255, 0])] {
+        for p in &source {
+            let q = transform * nalgebra::Point3::new(p[0], p[1], p[2]);
+            plot(&[q.x, q.y, q.z], colour, &mut pixels);
+        }
+    }
+    let mut encoder = png::Encoder::new(std::io::BufWriter::new(std::fs::File::create(out)?), size as u32, size as u32);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.write_header()?.write_image_data(&pixels)?;
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
@@ -262,6 +350,7 @@ fn main() -> Result<()> {
             let mut spool = Spool::reopen(&PathBuf::from(cache).join("spool.bin"))?;
             render_coloured(&mut spool, &loop_closure::lidar_trajectory(&estimate), &PathBuf::from(out), Some([(f(a0), f(a1)), (f(b0), f(b1))]))
         }
+        ["pair", cache, tum, t1, t2, half, out] => pair(&PathBuf::from(cache), &PathBuf::from(tum), t1.parse()?, t2.parse()?, half.parse()?, &PathBuf::from(out)),
         ["render-raw", cache, out] => {
             let (estimate, _) = load(&PathBuf::from(cache))?;
             let mut spool = Spool::reopen(&PathBuf::from(cache).join("spool.bin"))?;

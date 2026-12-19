@@ -290,8 +290,12 @@ pub fn pipeline_options(options: &Options) -> CorrectOptions {
 /// Runs the Map Editor's pipeline over the trajectory and scans and corrects
 /// `estimate`'s poses in place.
 pub fn solve(estimate: &mut Estimate, spool: &mut Spool, glimpses: &[TagGlimpse], options: &Options, report: &mut Report, gauge: &Gauge) -> Result<()> {
+    solve_with(estimate, spool, glimpses, options, pipeline_options(options), report, gauge)
+}
+
+/// `solve` with the pipeline's settings given.
+pub fn solve_with(estimate: &mut Estimate, spool: &mut Spool, glimpses: &[TagGlimpse], options: &Options, correct: CorrectOptions, report: &mut Report, gauge: &Gauge) -> Result<()> {
     let trajectory = lidar_trajectory(estimate);
-    let correct = pipeline_options(options);
     let glimpses: &[TagGlimpse] = if options.tags { glimpses } else { &[] };
     let mut scans = SpoolScans { spool, trajectory: &trajectory };
     let cancel = AtomicBool::new(false);
