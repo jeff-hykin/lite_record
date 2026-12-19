@@ -110,8 +110,16 @@ fn load(cache: &Path) -> Result<(Estimate, Vec<TagGlimpse>)> {
 
 /// A top-down density render of the scans placed by `trajectory` (lidar poses), 0.15 m cells, the path over it.
 fn render(spool: &mut Spool, trajectory: &[(f64, Iso)], path: &Path) -> Result<()> {
+    render_coloured(spool, trajectory, path, None)
+}
+
+/// `passes`: colour by two time windows (s from the start) instead of thirds: red the first, green the second, others left out.
+fn render_coloured(spool: &mut Spool, trajectory: &[(f64, Iso)], path: &Path, passes: Option<[(f64, f64); 2]>) -> Result<()> {
     const CELL: f64 = 0.15;
-    let mut counts: std::collections::HashMap<(i64, i64), u32> = std::collections::HashMap::new();
+    // density per cell in three colours by when the scan was taken: red the first third of the walk, green the
+    // middle, blue the last; a wall seen on two passes and placed alike is one line of mixed colour, doubled it splits
+    let (first, last) = (trajectory.first().map_or(0.0, |p| p.0), trajectory.last().map_or(1.0, |p| p.0));
+    let mut counts: std::collections::HashMap<(i64, i64), [u32; 3]> = std::collections::HashMap::new();
     spool.for_each(|log_time, data| {
         let cloud = lite_record::cdr::decode_point_cloud2(data)?;
         let stamp = cloud.header.stamp_nanos();
@@ -124,29 +132,38 @@ fn render(spool: &mut Spool, trajectory: &[(f64, Iso)], path: &Path) -> Result<(
             if !(-0.8..=2.5).contains(&height) {
                 continue;
             }
-            *counts.entry(((q.x / CELL).floor() as i64, (q.y / CELL).floor() as i64)).or_default() += 1;
+            let third = match passes {
+                None => (((ts - first) / (last - first) * 3.0) as usize).min(2),
+                Some(windows) => match windows.iter().position(|(a, b)| ts - first >= *a && ts - first <= *b) {
+                    Some(index) => index,
+                    None => continue,
+                },
+            };
+            counts.entry(((q.x / CELL).floor() as i64, (q.y / CELL).floor() as i64)).or_default()[third] += 1;
         }
         Ok(())
     })?;
     let (min_x, max_x) = counts.keys().fold((i64::MAX, i64::MIN), |(a, b), k| (a.min(k.0), b.max(k.0)));
     let (min_y, max_y) = counts.keys().fold((i64::MAX, i64::MIN), |(a, b), k| (a.min(k.1), b.max(k.1)));
     let (width, height) = ((max_x - min_x + 1) as usize, (max_y - min_y + 1) as usize);
-    let peak = (*counts.values().max().unwrap_or(&1) as f64).ln_1p();
+    // log density, saturating at a tenth of the busiest cell so walls stand out
+    let peak = (counts.values().flat_map(|c| c.iter()).copied().max().unwrap_or(1) as f64 / 10.0).max(2.0).ln_1p();
     let mut pixels = vec![0u8; width * height * 3];
     for ((x, y), count) in &counts {
         let (px, py) = ((x - min_x) as usize, (max_y - y) as usize);
-        let level = ((*count as f64).ln_1p() / peak * 255.0) as u8;
         let i = (py * width + px) * 3;
-        pixels[i..i + 3].copy_from_slice(&[level, level, level]);
+        for channel in 0..3 {
+            pixels[i + channel] = ((count[channel] as f64).ln_1p() / peak * 255.0).min(255.0) as u8;
+        }
     }
     for (index, (_, pose)) in trajectory.iter().enumerate() {
         let (x, y) = ((pose.translation.x / CELL).floor() as i64, (pose.translation.y / CELL).floor() as i64);
         if x < min_x || x > max_x || y < min_y || y > max_y {
             continue;
         }
-        let f = index as f64 / trajectory.len() as f64;
+        let _ = index;
         let i = (((max_y - y) as usize) * width + (x - min_x) as usize) * 3;
-        pixels[i..i + 3].copy_from_slice(&[(255.0 * f) as u8, 80, (255.0 * (1.0 - f)) as u8]);
+        pixels[i..i + 3].copy_from_slice(&[255, 0, 255]);
     }
     let mut encoder = png::Encoder::new(std::io::BufWriter::new(std::fs::File::create(path)?), width as u32, height as u32);
     encoder.set_color(png::ColorType::Rgb);
@@ -179,6 +196,12 @@ fn solve(cache: &Path, out: &Path) -> Result<()> {
         eprintln!("  {note}");
     }
     eprintln!("{} keyframes, {} tag factors, {} closures, largest correction {:.2} m", report.keyframes, report.tag_factors, report.closures_accepted, report.max_shift_m);
+    let t0 = estimate.poses[0].time;
+    let mut lines = String::new();
+    for c in &report.closures {
+        lines += &format!("{} {:.1} {:.1} {:.3} {:.3}\n", c.from, c.first_ts - t0, c.second_ts - t0, c.fitness, c.rmse_m);
+    }
+    std::fs::write(out.join("closures.txt"), lines)?;
     let corrected = loop_closure::lidar_trajectory(&estimate);
     for (name, trajectory) in [("before", &raw), ("after", &corrected)] {
         if let Some((distance, at)) = closest_return(trajectory, 20.0) {
@@ -190,11 +213,55 @@ fn solve(cache: &Path, out: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Re-renders a solve's corrected trajectory (its TUM, IMU poses) without solving again.
+fn rerender(cache: &Path, tum: &Path, out: &Path) -> Result<()> {
+    let (mut estimate, _) = load(cache)?;
+    let text = std::fs::read_to_string(tum)?;
+    for (sample, line) in estimate.poses.iter_mut().zip(text.lines()) {
+        let v: Vec<f64> = line.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+        let pose = mapping::tf::iso([v[1], v[2], v[3]], [v[4], v[5], v[6], v[7]]);
+        let rotation = pose.rotation.to_rotation_matrix();
+        for axis in 0..3 {
+            sample.pos[axis] = v[1 + axis];
+            for col in 0..3 {
+                sample.rot[(axis, col)] = rotation[(axis, col)];
+            }
+        }
+    }
+    let mut spool = Spool::reopen(&cache.join("spool.bin"))?;
+    render(&mut spool, &loop_closure::lidar_trajectory(&estimate), out)
+}
+
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["build", recording, cache] => build(&PathBuf::from(recording), &PathBuf::from(cache)),
         ["solve", cache, out] => solve(&PathBuf::from(cache), &PathBuf::from(out)),
+        ["render", cache, tum, out] => rerender(&PathBuf::from(cache), &PathBuf::from(tum), &PathBuf::from(out)),
+        ["render-passes", cache, tum, out, a0, a1, b0, b1] => {
+            let f = |x: &str| x.parse::<f64>().unwrap();
+            let (mut estimate, _) = load(&PathBuf::from(cache))?;
+            if *tum != "raw" {
+                let text = std::fs::read_to_string(tum)?;
+                for (sample, line) in estimate.poses.iter_mut().zip(text.lines()) {
+                    let v: Vec<f64> = line.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+                    let rotation = mapping::tf::iso([v[1], v[2], v[3]], [v[4], v[5], v[6], v[7]]).rotation.to_rotation_matrix();
+                    for axis in 0..3 {
+                        sample.pos[axis] = v[1 + axis];
+                        for col in 0..3 {
+                            sample.rot[(axis, col)] = rotation[(axis, col)];
+                        }
+                    }
+                }
+            }
+            let mut spool = Spool::reopen(&PathBuf::from(cache).join("spool.bin"))?;
+            render_coloured(&mut spool, &loop_closure::lidar_trajectory(&estimate), &PathBuf::from(out), Some([(f(a0), f(a1)), (f(b0), f(b1))]))
+        }
+        ["render-raw", cache, out] => {
+            let (estimate, _) = load(&PathBuf::from(cache))?;
+            let mut spool = Spool::reopen(&PathBuf::from(cache).join("spool.bin"))?;
+            render(&mut spool, &loop_closure::lidar_trajectory(&estimate), &PathBuf::from(out))
+        }
         _ => bail!("usage: loop_closure_harness build <recording.mcap> <cache dir> | solve <cache dir> <out dir>"),
     }
 }

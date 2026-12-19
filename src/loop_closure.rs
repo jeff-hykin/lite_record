@@ -59,6 +59,7 @@ pub struct Report {
     /// The largest translation any keyframe moved by, in metres.
     pub max_shift_m: f64,
     pub notes: Vec<String>,
+    pub closures: Vec<mapping::loop_closure::ClosureRecord>,
 }
 
 /// A colour camera the tags can be seen with: its frames and its intrinsics.
@@ -293,9 +294,12 @@ pub fn solve(estimate: &mut Estimate, spool: &mut Spool, glimpses: &[TagGlimpse]
     let glimpses: &[TagGlimpse] = if options.tags { glimpses } else { &[] };
     let mut scans = SpoolScans { spool, trajectory: &trajectory };
     let cancel = AtomicBool::new(false);
+    // where a stretch estimated after a gap begins: joined by the seam ICP, not by odometry
+    let seams: Vec<f64> = estimate.stretches.iter().skip(1).map(|range| estimate.poses[range.start].time).collect();
     let outcome = mapping::loop_closure::close_loops(
         &mut scans,
         glimpses,
+        &seams,
         &correct,
         &mut |progress| gauge.detail(format!("{}: {}", progress.stage, progress.note)),
         &cancel,
@@ -308,6 +312,7 @@ pub fn solve(estimate: &mut Estimate, spool: &mut Spool, glimpses: &[TagGlimpse]
     report.icp_pairs = outcome.report.icp_pairs;
     report.max_shift_m = outcome.report.max_shift_m;
     report.notes = outcome.report.notes.clone();
+    report.closures = outcome.closures.clone();
     // the correction is on the world side, so it moves the IMU poses the same way it moved the lidar's
     for sample in &mut estimate.poses {
         let correction = correction_at(&outcome.keyframes, sample.time);
