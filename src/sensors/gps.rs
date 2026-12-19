@@ -89,6 +89,7 @@ impl Backend for GpsBackend {
                         *error.lock().unwrap() = Some(outcome.clone());
                         if last_reported.as_deref() != Some(outcome.as_str()) {
                             eprintln!("gps: {outcome}");
+                            crate::system_log::note("gps", outcome.clone());
                             last_reported = Some(outcome);
                         }
                         let resume_at = Instant::now() + RETRY_INTERVAL;

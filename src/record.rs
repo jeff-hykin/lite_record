@@ -130,6 +130,34 @@ struct Counters {
     messages: AtomicU64,
     bytes: AtomicU64,
     dropped: AtomicU64,
+    /// Messages handed to the writer and not yet written.
+    queued: AtomicU64,
+    queued_bytes: AtomicU64,
+    /// Longest time one batch of writes took since the system log last asked.
+    slowest_batch_nanos: AtomicU64,
+    /// Longest flush to the filesystem since the system log last asked.
+    slowest_flush_nanos: AtomicU64,
+}
+
+impl Counters {
+    fn note_queued(&self, bytes: usize) {
+        self.queued.fetch_add(1, Ordering::Relaxed);
+        self.queued_bytes.fetch_add(bytes as u64, Ordering::Relaxed);
+    }
+
+    fn note_dequeued(&self, bytes: usize) {
+        self.queued.fetch_sub(1, Ordering::Relaxed);
+        self.queued_bytes.fetch_sub(bytes as u64, Ordering::Relaxed);
+    }
+}
+
+/// How the writer thread is keeping up, for the system log.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct WriterHealth {
+    pub queued: u64,
+    pub queued_bytes: u64,
+    pub slowest_batch: Duration,
+    pub slowest_flush: Duration,
 }
 
 #[derive(Default, Clone, Serialize)]
@@ -263,13 +291,19 @@ impl Recorder {
                         encoded: crate::cdr::tf_message(&transforms),
                         log_time: now,
                     };
+                    let bytes = sample.encoded.data.len();
+                    counters.note_queued(bytes);
                     match sender.try_send(sample) {
                         Ok(()) => {}
                         Err(TrySendError::Full(_)) => {
+                            counters.note_dequeued(bytes);
                             counters.dropped.fetch_add(1, Ordering::Relaxed);
                             tallies.lock().unwrap().entry(TF_TOPIC.to_string()).or_default().dropped += 1;
                         }
-                        Err(TrySendError::Disconnected(_)) => break,
+                        Err(TrySendError::Disconnected(_)) => {
+                            counters.note_dequeued(bytes);
+                            break;
+                        }
                     }
                 }
             })
@@ -294,8 +328,12 @@ impl Recorder {
             encoded,
             log_time: now_nanos(),
         };
+        // Counted before the send, since the writer may dequeue it before try_send returns.
+        let bytes = sample.encoded.data.len();
+        self.counters.note_queued(bytes);
         match sender.try_send(sample) {
             Err(TrySendError::Full(sample)) => {
+                self.counters.note_dequeued(bytes);
                 self.counters.dropped.fetch_add(1, Ordering::Relaxed);
                 self.tallies
                     .lock()
@@ -305,8 +343,22 @@ impl Recorder {
                     .dropped += 1;
                 false
             }
-            Err(TrySendError::Disconnected(_)) => false,
+            Err(TrySendError::Disconnected(_)) => {
+                self.counters.note_dequeued(bytes);
+                false
+            }
             Ok(()) => true,
+        }
+    }
+
+    /// The writer's backlog now, and its slowest batch and flush since the
+    /// previous call. Those two reset on each call, so only the system log calls it.
+    pub fn take_writer_health(&self) -> WriterHealth {
+        WriterHealth {
+            queued: self.counters.queued.load(Ordering::Relaxed),
+            queued_bytes: self.counters.queued_bytes.load(Ordering::Relaxed),
+            slowest_batch: Duration::from_nanos(self.counters.slowest_batch_nanos.swap(0, Ordering::Relaxed)),
+            slowest_flush: Duration::from_nanos(self.counters.slowest_flush_nanos.swap(0, Ordering::Relaxed)),
         }
     }
 
@@ -391,7 +443,9 @@ fn drain(
             }
         }
 
+        let batch_started = Instant::now();
         for sample in batch {
+            counters.note_dequeued(sample.encoded.data.len());
             let key = (sample.topic.clone(), sample.encoded.schema_name);
             let channel_id = match channels.get(&key) {
                 Some((id, _)) => *id,
@@ -447,9 +501,16 @@ fn drain(
                 .written += 1;
             written_since_flush += 1;
         }
+        counters
+            .slowest_batch_nanos
+            .fetch_max(batch_started.elapsed().as_nanos() as u64, Ordering::Relaxed);
 
         if written_since_flush > 0 && last_flush.elapsed() >= FLUSH_INTERVAL {
+            let flush_started = Instant::now();
             writer.flush()?;
+            counters
+                .slowest_flush_nanos
+                .fetch_max(flush_started.elapsed().as_nanos() as u64, Ordering::Relaxed);
             written_since_flush = 0;
             last_flush = Instant::now();
         }
@@ -529,7 +590,7 @@ pub fn default_name() -> String {
     format!("lite_record_{seconds}.mcap")
 }
 
-fn wall_nanos() -> u64 {
+pub fn wall_nanos() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|age| age.as_nanos() as u64)
@@ -552,6 +613,11 @@ pub fn now_nanos() -> u64 {
     let mut anchor = CLOCK_ANCHOR.lock().unwrap();
     let (wall, steady) = *anchor.get_or_insert_with(|| (wall_nanos(), Instant::now()));
     wall + steady.elapsed().as_nanos() as u64
+}
+
+/// The recording stamp of an earlier steady-clock moment.
+pub fn stamp_at(moment: Instant) -> u64 {
+    now_nanos().saturating_sub(moment.elapsed().as_nanos() as u64)
 }
 
 #[cfg(test)]

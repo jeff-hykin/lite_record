@@ -84,6 +84,18 @@ enum Command {
     #[command(name = "to_video", alias = "to-video")]
     ToVideo(video::Options),
 
+    /// Print a recording's system log (the recorder's own health, one JSON
+    /// line per message), to explain gaps and drops after the fact.
+    #[command(name = "system_log", alias = "system-log")]
+    SystemLog {
+        recording: PathBuf,
+
+        /// Only the events (gaps, drops, clock steps, throttling, sensor
+        /// errors), not the once-a-second status lines.
+        #[arg(long)]
+        events: bool,
+    },
+
     /// Set up the wifi and ethernet a headless rig needs to come back on its
     /// own, and report what is wrong with what it has. Interactive with no
     /// argument. Needs root, because it writes NetworkManager's profiles. On
@@ -847,6 +859,9 @@ async fn run(args: Args) -> Result<()> {
         }
         Some(Command::Heatmap(options)) => return heatmap::run(&options),
         Some(Command::ToVideo(options)) => return video::run(&options),
+        Some(Command::SystemLog { recording, events }) => {
+            return lite_record::system_log::print(&recording, events);
+        }
         Some(Command::Network { what }) => {
             return match what {
                 None => network::interactive(),

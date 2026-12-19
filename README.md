@@ -521,6 +521,32 @@ Writes are batched and done on their own thread. A saturated queue sheds frames 
 them rather than blocking the capture thread, and the count is what the monitor's drop
 column shows.
 
+### The system log
+
+`/lite_record/system_log` (`std_msgs/String`) is the recorder's own health, one JSON line
+per message, so a gap found weeks later can be lined up with what the rig was doing at
+that moment. It reuses the numbers the monitor already collects, unsmoothed.
+
+- A `status` line every second: per stream, messages received, written and dropped over
+  that second and its rate; write queue depth and bytes, bytes written per second, the
+  slowest write batch and flush; encode queue depths; disk free; CPU total and per core,
+  load, memory, SoC temperature and the Pi throttle word; wall clock minus recording
+  clock; UDP receive errors and per-interface receive drops.
+- An `event` line on the monitor tick (half a second) after something notable:
+  `stream_gap` (a stream silent for over 0.3 s and three of its own periods, with start and
+  end stamps), `frames_dropped`, `wall_clock_step` (an NTP step), `throttle_changed`,
+  `sensor_status` and `sensor_disengaged`, `livox_reconfigured` (the lidar went quiet for
+  2 s and was set up again), `livox_configure_failed`, `livox_bad_packet`, `gps`, plus
+  `recording_started` (build, host, sensors) and `recording_stopping` (totals).
+
+Every line has `kind` and `t` (the recording's own nanosecond clock, the same one the
+messages are stamped with). To read it back:
+
+```sh
+lite_record system_log <file.mcap>            # everything
+lite_record system_log <file.mcap> --events   # events only
+```
+
 ## Develop
 
 ```sh

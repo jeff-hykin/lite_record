@@ -37,6 +37,7 @@ pub mod service;
 pub mod storage;
 pub mod summary;
 pub mod sysmon;
+pub mod system_log;
 pub mod tf;
 pub mod topics;
 pub mod urdf;

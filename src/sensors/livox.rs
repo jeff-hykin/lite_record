@@ -370,11 +370,19 @@ impl Backend for LivoxBackend {
                                         // again while it is still spinning up.
                                         last_packet_nanos.store(now_nanos(), Ordering::Relaxed);
                                         *error.lock().unwrap() = None;
+                                        // Noted every time, not only on a change: each one means the lidar went quiet.
+                                        crate::system_log::note(
+                                            "livox_reconfigured",
+                                            format!("silent for {:.1} s, lidar configured to send to {host}", silent_for as f64 / 1e9),
+                                        );
                                         format!("lidar configured to send to {host}")
                                     }
                                     Err(failure) => {
                                         let reason = format!("{failure:#}");
                                         *error.lock().unwrap() = Some(reason.clone());
+                                        if last_reported.as_deref() != Some(reason.as_str()) {
+                                            crate::system_log::note("livox_configure_failed", reason.clone());
+                                        }
                                         reason
                                     }
                                 };
@@ -419,7 +427,10 @@ impl Backend for LivoxBackend {
                                     }
                                 }
                                 Ok(None) => {}
-                                Err(error) => eprintln!("livox point packet: {error}"),
+                                Err(error) => {
+                                    eprintln!("livox point packet: {error}");
+                                    crate::system_log::note("livox_bad_packet", format!("points: {error}"));
+                                }
                             }
                         }
                     })?,
@@ -451,7 +462,10 @@ impl Backend for LivoxBackend {
                                         dropped.fetch_add(1, Ordering::Relaxed);
                                     }
                                 }
-                                Err(error) => eprintln!("livox imu packet: {error}"),
+                                Err(error) => {
+                                    eprintln!("livox imu packet: {error}");
+                                    crate::system_log::note("livox_bad_packet", format!("imu: {error}"));
+                                }
                             }
                         }
                     })?,

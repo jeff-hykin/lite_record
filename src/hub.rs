@@ -24,6 +24,7 @@ use crate::sensors::{
     Backend, CameraConfig, GpsConfig, LivoxConfig, Naming, Produced, SensorKind, Sink, StreamId,
 };
 use crate::sysmon;
+use crate::system_log::{self, SystemLog};
 use crate::urdf::{self, TreeProblem};
 
 /// Bounded so a stalled encoder sheds frames instead of eating the Pi's memory.
@@ -300,18 +301,37 @@ struct RateCounter {
     window_started: Option<Instant>,
     window_count: u64,
     hz: f64,
+    last_arrival: Option<Instant>,
+    /// Silences longer than the stream's rate allows, oldest first, until the
+    /// system log collects them.
+    gaps: std::collections::VecDeque<(Instant, Instant)>,
 }
 
 impl RateCounter {
     fn tick(&mut self) {
+        self.tick_at(Instant::now());
+    }
+
+    fn tick_at(&mut self, now: Instant) {
         self.count += 1;
         self.window_count += 1;
-        let started = *self.window_started.get_or_insert_with(Instant::now);
-        let elapsed = started.elapsed();
+        if let (Some(previous), Some(threshold)) =
+            (self.last_arrival, system_log::gap_threshold(self.hz))
+        {
+            if now.duration_since(previous) > threshold {
+                if self.gaps.len() == system_log::MAX_PENDING_GAPS {
+                    self.gaps.pop_front();
+                }
+                self.gaps.push_back((previous, now));
+            }
+        }
+        self.last_arrival = Some(now);
+        let started = *self.window_started.get_or_insert(now);
+        let elapsed = now.duration_since(started);
         if elapsed >= RATE_WINDOW {
             self.hz = self.window_count as f64 / elapsed.as_secs_f64();
             self.window_count = 0;
-            self.window_started = Some(Instant::now());
+            self.window_started = Some(now);
         }
     }
 
@@ -448,6 +468,8 @@ pub struct Hub {
     record_encodes: AtomicU64,
     preview_wanted: AtomicBool,
     monitor: Mutex<sysmon::Monitor>,
+    /// Present while recording; see [`system_log`].
+    system_log: Mutex<Option<SystemLog>>,
     workers: Mutex<Vec<std::thread::JoinHandle<()>>>,
 }
 
@@ -505,6 +527,7 @@ impl Hub {
             preview_encodes: AtomicU64::new(0),
             record_encodes: AtomicU64::new(0),
             monitor: Mutex::new(sysmon::Monitor::default()),
+            system_log: Mutex::new(None),
             workers: Mutex::new(Vec::new()),
         });
         hub.spawn_encoders(encode_receivers);
@@ -524,6 +547,7 @@ impl Hub {
                 std::thread::sleep(sysmon::SAMPLE_INTERVAL);
                 let record_dir = hub.settings().record_dir;
                 hub.monitor.lock().unwrap().tick(&record_dir, sysmon::SAMPLE_INTERVAL);
+                hub.log_system_health(sysmon::SAMPLE_INTERVAL);
             })
             .expect("failed to spawn monitor thread");
     }
@@ -856,6 +880,81 @@ impl Hub {
         self.monitor.lock().unwrap().history()
     }
 
+    /// Writes this tick's system log lines into the running recording, if any.
+    fn log_system_health(&self, elapsed: Duration) {
+        if !self.recording_active.load(Ordering::Relaxed) {
+            return;
+        }
+        let Some(snapshot) = self.system_snapshot() else {
+            return;
+        };
+        let lines = match self.system_log.lock().unwrap().as_mut() {
+            Some(log) => log.observe(snapshot, elapsed),
+            None => return,
+        };
+        for line in lines {
+            self.offer(system_log::TOPIC, crate::cdr::string(&line));
+        }
+    }
+
+    /// Reads everything the system log reports. Locks are taken one at a
+    /// time in the order `stream_stats` uses: recorder, then the counters.
+    fn system_snapshot(&self) -> Option<system_log::Snapshot> {
+        let (status, writer) = {
+            let recorder = self.recorder.lock().unwrap();
+            let recorder = recorder.as_ref()?;
+            (recorder.status(), recorder.take_writer_health())
+        };
+        let health = self.monitor.lock().unwrap().raw_health();
+        let sensor_errors = self
+            .sensor_status()
+            .into_iter()
+            .filter(|(_, status)| status.running)
+            .map(|(sensor, status)| (sensor, status.error))
+            .collect();
+        let mut streams: BTreeMap<String, system_log::StreamCounts> = BTreeMap::new();
+        let mut gaps = Vec::new();
+        {
+            let mut rates = self.rates.lock().unwrap();
+            for (topic, counter) in rates.iter_mut() {
+                let counts = streams.entry(topic.clone()).or_default();
+                counts.received = counter.count;
+                counts.hz = counter.hz();
+                gaps.extend(counter.gaps.drain(..).map(|(start, end)| system_log::Gap {
+                    topic: topic.clone(),
+                    start: record::stamp_at(start),
+                    end: record::stamp_at(end),
+                }));
+            }
+        }
+        for (topic, shed) in self.pipeline_dropped.lock().unwrap().iter() {
+            streams.entry(topic.clone()).or_default().dropped += shed;
+        }
+        for (topic, tally) in &status.topics {
+            if topic == system_log::TOPIC {
+                continue;
+            }
+            let counts = streams.entry(topic.clone()).or_default();
+            counts.written = tally.written;
+            counts.dropped += tally.dropped;
+        }
+        let (notes, notes_lost) = system_log::take_notes();
+        Some(system_log::Snapshot {
+            stamp: record::now_nanos(),
+            wall: record::wall_nanos(),
+            health,
+            network: sysmon::read_network(),
+            streams,
+            bytes_written: status.bytes,
+            writer,
+            encode_queues: self.encode_senders.iter().map(Sender::len).collect(),
+            sensor_errors,
+            gaps,
+            notes,
+            notes_lost,
+        })
+    }
+
     // -- sensors ----------------------------------------------------------
 
     /// Opens a sensor. Called on demand rather than at startup, so another
@@ -1184,6 +1283,12 @@ impl Hub {
             .map(|(topic, info)| (topic.clone(), info.clone()))
             .collect();
         let shed_baseline = self.pipeline_dropped.lock().unwrap().clone();
+        let engaged: Vec<String> = self
+            .sensor_status()
+            .into_iter()
+            .filter(|(_, status)| status.running)
+            .map(|(sensor, _)| sensor)
+            .collect();
 
         let mut slot = self.recorder.lock().unwrap();
         if slot.is_some() {
@@ -1217,6 +1322,21 @@ impl Hub {
             recorder.offer(topic, encoded);
         }
         *self.shed_baseline.lock().unwrap() = shed_baseline;
+        // Gaps and notes from before this file belong to no recording.
+        for counter in self.rates.lock().unwrap().values_mut() {
+            counter.gaps.clear();
+        }
+        system_log::take_notes();
+        *self.system_log.lock().unwrap() = Some(SystemLog::default());
+        let started = system_log::event_line(record::now_nanos(), "recording_started", serde_json::json!({
+            "build": env!("LR_BUILD_ID"),
+            "host": std::fs::read_to_string("/etc/hostname").ok().map(|name| name.trim().to_string()),
+            "file": file_name.display().to_string(),
+            "sensors": engaged,
+            "compression": settings.compression,
+            "wall": record::wall_nanos(),
+        }));
+        recorder.offer(system_log::TOPIC, crate::cdr::string(&started));
         let status = recorder.status();
         *slot = Some(recorder);
         self.recording_active.store(true, Ordering::Relaxed);
@@ -1251,6 +1371,15 @@ impl Hub {
         let Some(recorder) = self.recorder.lock().unwrap().take() else {
             anyhow::bail!("not recording");
         };
+        *self.system_log.lock().unwrap() = None;
+        let ending = self.with_shed_frames(recorder.status());
+        let stopping = system_log::event_line(record::now_nanos(), "recording_stopping", serde_json::json!({
+            "messages": ending.messages,
+            "bytes": ending.bytes,
+            "dropped": ending.dropped,
+            "seconds": ending.seconds,
+        }));
+        recorder.offer(system_log::TOPIC, crate::cdr::string(&stopping));
         let status = self.with_shed_frames(recorder.finish()?);
         *self.last_status.lock().unwrap() = status.clone();
         if status.seconds >= RATE_MIN_SECONDS && status.bytes > 0 {
@@ -1566,6 +1695,7 @@ mod tests {
                 window_started: Some(stale),
                 window_count: 0,
                 hz: 200.0,
+                ..RateCounter::default()
             },
         );
         rates.insert(
@@ -1575,6 +1705,7 @@ mod tests {
                 window_started: Some(Instant::now()),
                 window_count: 0,
                 hz: 30.0,
+                ..RateCounter::default()
             },
         );
         // Latched: one message, no rate, quiet ever since. Not a fault.
@@ -1585,6 +1716,7 @@ mod tests {
                 window_started: Some(stale),
                 window_count: 1,
                 hz: 0.0,
+                ..RateCounter::default()
             },
         );
         drop(rates);
@@ -2144,15 +2276,15 @@ mod tests {
         hub.start_recording(Some("tf.mcap")).unwrap();
         // Three copies at 5 Hz take 400 ms on an idle machine; a loaded one
         // schedules the repeater late, so wait for the count, not the clock.
-        // Four, not three: the one-off /tf_static message is in this total too,
-        // so waiting for three would stop after only two /tf repeats.
+        // Counted on /tf alone: /tf_static and the system log are in the total too.
+        let tf_written = |status: &RecordingStatus| status.topics.get(record::TF_TOPIC).map_or(0, |tally| tally.written);
         let deadline = Instant::now() + Duration::from_secs(10);
-        while hub.recording_status().messages < 4 {
+        while tf_written(&hub.recording_status()) < 3 {
             assert!(Instant::now() < deadline, "the static transforms were not repeated");
             std::thread::sleep(Duration::from_millis(20));
         }
         let status = hub.stop_recording().unwrap();
-        assert!(status.messages >= 4, "{}", status.messages);
+        assert!(tf_written(&status) >= 3, "{}", status.messages);
 
         let bytes = std::fs::read(directory.join("tf.mcap")).unwrap();
         let messages: Vec<_> = mcap::MessageStream::new(&bytes)
@@ -2673,6 +2805,76 @@ mod tests {
         let missing = hub.missing_streams();
         assert!(missing.iter().any(|topic| topic.starts_with("/livox")));
         assert!(!missing.iter().any(|topic| topic.starts_with("/gps")));
+        std::fs::remove_file(hub.settings_file()).ok();
+    }
+
+    #[test]
+    fn a_silence_longer_than_the_streams_rate_allows_is_kept_as_a_gap() {
+        let mut counter = RateCounter::default();
+        let start = Instant::now();
+        // 10 Hz for long enough to measure a rate.
+        for step in 0..30u32 {
+            counter.tick_at(start + Duration::from_millis(100) * step);
+        }
+        assert!(counter.gaps.is_empty(), "a steady stream has no gaps");
+        let last = start + Duration::from_millis(100) * 29;
+        let resumed = last + Duration::from_millis(800);
+        counter.tick_at(resumed);
+        assert_eq!(counter.gaps.iter().copied().collect::<Vec<_>>(), vec![(last, resumed)]);
+        // A beat late is jitter, not a gap.
+        counter.tick_at(resumed + Duration::from_millis(250));
+        assert_eq!(counter.gaps.len(), 1);
+    }
+
+    #[test]
+    fn a_stream_with_no_rate_yet_never_reports_a_gap() {
+        let mut counter = RateCounter::default();
+        let start = Instant::now();
+        counter.tick_at(start);
+        counter.tick_at(start + Duration::from_secs(60));
+        assert!(counter.gaps.is_empty(), "a latched topic like camera_info is quiet by design");
+    }
+
+    /// The log lands in the file itself, opening with the recording's start and
+    /// closing with its totals, with the monitor's ticks in between.
+    #[test]
+    fn a_recording_carries_its_own_system_log() {
+        let hub = scratch_hub();
+        let directory = std::env::temp_dir().join(format!("lite_record_syslog_{}", record::now_nanos()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let mut settings = hub.settings();
+        settings.record_dir = directory.clone();
+        hub.update_settings(settings).unwrap();
+
+        hub.start_recording(Some("log.mcap")).unwrap();
+        hub.sink()(Produced::Imu {
+            topic: "/livox/imu".into(),
+            imu: Box::new(crate::msgs::Imu::unoriented(
+                crate::msgs::Header::new(1, "livox_frame"),
+                [0.0; 3],
+                [0.0, 0.0, 9.81],
+            )),
+        });
+        // Ticks driven by hand, so the status cadence does not depend on the clock.
+        for _ in 0..3 {
+            hub.log_system_health(system_log::STATUS_INTERVAL);
+        }
+        hub.stop_recording().unwrap();
+
+        let bytes = std::fs::read(directory.join("log.mcap")).unwrap();
+        let lines: Vec<serde_json::Value> = mcap::MessageStream::new(&bytes)
+            .unwrap()
+            .map(|message| message.unwrap())
+            .filter(|message| message.channel.topic == system_log::TOPIC)
+            .map(|message| serde_json::from_str(&crate::cdr::CdrReader::new(&message.data).string()).unwrap())
+            .collect();
+        assert_eq!(lines.first().unwrap()["event"], "recording_started");
+        assert_eq!(lines.last().unwrap()["event"], "recording_stopping");
+        let statuses: Vec<_> = lines.iter().filter(|line| line["kind"] == "status").collect();
+        // The monitor thread ticks too, so there may be more than these two.
+        assert!(statuses.len() >= 2, "the first tick is the baseline, the next two are status lines");
+        assert!(statuses.iter().any(|line| line["streams"].get("/livox/imu").is_some()), "{statuses:?}");
+        std::fs::remove_dir_all(&directory).ok();
         std::fs::remove_file(hub.settings_file()).ok();
     }
 

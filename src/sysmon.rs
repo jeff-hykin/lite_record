@@ -290,7 +290,7 @@ impl Median {
     }
 }
 
-fn rounded(value: f64, places: u32) -> f64 {
+pub fn rounded(value: f64, places: u32) -> f64 {
     let scale = 10f64.powi(places as i32);
     (value * scale).round() / scale
 }
@@ -356,6 +356,9 @@ pub struct Monitor {
     history: History,
     since_history: Duration,
     latest: Health,
+    /// The same reading before smoothing, for the system log: a half-second
+    /// spike is what explains a dropped frame, and smoothing hides it.
+    latest_raw: Health,
 }
 
 impl Default for Monitor {
@@ -372,6 +375,7 @@ impl Default for Monitor {
             history: History::default(),
             since_history: Duration::ZERO,
             latest: Health::default(),
+            latest_raw: Health::default(),
         }
     }
 }
@@ -382,6 +386,7 @@ impl Monitor {
     /// when a history point is due.
     pub fn tick(&mut self, record_dir: &Path, elapsed: Duration) {
         let mut health = self.sampler.sample(record_dir);
+        self.latest_raw = health.clone();
 
         health.cpu_busy = self.cpu.push(health.cpu_busy);
         self.cores.resize_with(health.cpu_cores.len(), || Ema::new(0.25));
@@ -408,6 +413,76 @@ impl Monitor {
     pub fn history(&self) -> History {
         self.history.clone()
     }
+
+    pub fn raw_health(&self) -> Health {
+        self.latest_raw.clone()
+    }
+}
+
+/// Cumulative kernel network counters. A Mid-360 streams over UDP, so a
+/// socket buffer overflowing or an interface dropping packets is the first
+/// thing to rule out when its stream goes missing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NetworkCounters {
+    pub udp_in_errors: u64,
+    pub udp_receive_buffer_errors: u64,
+    pub interfaces: std::collections::BTreeMap<String, InterfaceCounters>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct InterfaceCounters {
+    pub rx_packets: u64,
+    pub rx_errors: u64,
+    pub rx_dropped: u64,
+}
+
+/// /proc/net/snmp holds a header line and a value line per protocol; this
+/// pulls InErrors and RcvbufErrors out of the Udp pair.
+pub fn parse_snmp_udp(text: &str) -> Option<(u64, u64)> {
+    let mut udp_lines = text.lines().filter(|line| line.starts_with("Udp:"));
+    let names: Vec<&str> = udp_lines.next()?.split_whitespace().collect();
+    let values: Vec<&str> = udp_lines.next()?.split_whitespace().collect();
+    let field = |wanted: &str| {
+        let index = names.iter().position(|name| *name == wanted)?;
+        values.get(index)?.parse().ok()
+    };
+    Some((field("InErrors")?, field("RcvbufErrors")?))
+}
+
+/// /proc/net/dev: two header lines, then `iface: rx_bytes rx_packets rx_errs rx_drop ...`.
+/// Loopback is left out, nothing recorded travels over it.
+pub fn parse_net_dev(text: &str) -> std::collections::BTreeMap<String, InterfaceCounters> {
+    let mut interfaces = std::collections::BTreeMap::new();
+    for line in text.lines() {
+        let Some((name, rest)) = line.split_once(':') else {
+            continue;
+        };
+        let name = name.trim();
+        if name == "lo" || name.contains('|') {
+            continue;
+        }
+        let fields: Vec<u64> = rest.split_whitespace().filter_map(|field| field.parse().ok()).collect();
+        if fields.len() < 4 {
+            continue;
+        }
+        interfaces.insert(
+            name.to_string(),
+            InterfaceCounters { rx_packets: fields[1], rx_errors: fields[2], rx_dropped: fields[3] },
+        );
+    }
+    interfaces
+}
+
+/// Empty everywhere but Linux.
+pub fn read_network() -> NetworkCounters {
+    let (udp_in_errors, udp_receive_buffer_errors) = std::fs::read_to_string("/proc/net/snmp")
+        .ok()
+        .and_then(|text| parse_snmp_udp(&text))
+        .unwrap_or_default();
+    let interfaces = std::fs::read_to_string("/proc/net/dev")
+        .map(|text| parse_net_dev(&text))
+        .unwrap_or_default();
+    NetworkCounters { udp_in_errors, udp_receive_buffer_errors, interfaces }
 }
 
 /// Newer Pi kernels expose the word without a fork; fall back to `vcgencmd`
@@ -601,6 +676,36 @@ mod tests {
         monitor.tick(&directory, HISTORY_INTERVAL / 2);
         assert_eq!(monitor.history().revision, 1);
         assert_eq!(monitor.history().interval_seconds, 1.0);
+    }
+
+    #[test]
+    fn the_monitor_keeps_the_unsmoothed_reading_beside_the_smoothed_one() {
+        let mut monitor = Monitor::default();
+        monitor.tick(&std::env::temp_dir(), Duration::ZERO);
+        assert_eq!(monitor.raw_health().memory_total_bytes, monitor.health().memory_total_bytes);
+    }
+
+    #[test]
+    fn udp_errors_come_from_the_udp_value_line() {
+        let text = "Ip: Forwarding DefaultTTL\n\
+                    Ip: 1 64\n\
+                    Udp: InDatagrams NoPorts InErrors OutDatagrams RcvbufErrors SndbufErrors\n\
+                    Udp: 1000 2 37 50 31 0\n\
+                    UdpLite: InDatagrams NoPorts InErrors OutDatagrams RcvbufErrors SndbufErrors\n\
+                    UdpLite: 0 0 0 0 0 0\n";
+        assert_eq!(parse_snmp_udp(text), Some((37, 31)));
+        assert_eq!(parse_snmp_udp("nothing here"), None);
+    }
+
+    #[test]
+    fn interface_counters_skip_loopback_and_the_headers() {
+        let text = "Inter-|   Receive                            |  Transmit\n\
+                     face |bytes    packets errs drop fifo frame compressed multicast|bytes\n\
+                        lo: 500 5 0 0 0 0 0 0 500 5 0 0 0 0 0 0\n\
+                      eth0: 9000 120 3 7 0 0 0 0 100 1 0 0 0 0 0 0\n";
+        let interfaces = parse_net_dev(text);
+        assert_eq!(interfaces.len(), 1);
+        assert_eq!(interfaces["eth0"], InterfaceCounters { rx_packets: 120, rx_errors: 3, rx_dropped: 7 });
     }
 
     #[test]
