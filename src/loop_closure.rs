@@ -60,6 +60,7 @@ pub struct Report {
     pub max_shift_m: f64,
     pub notes: Vec<String>,
     pub closures: Vec<mapping::loop_closure::ClosureRecord>,
+    pub tried: Vec<mapping::loop_closure::ClosureRecord>,
 }
 
 /// A colour camera the tags can be seen with: its frames and its intrinsics.
@@ -313,6 +314,7 @@ pub fn solve(estimate: &mut Estimate, spool: &mut Spool, glimpses: &[TagGlimpse]
     report.max_shift_m = outcome.report.max_shift_m;
     report.notes = outcome.report.notes.clone();
     report.closures = outcome.closures.clone();
+    report.tried = outcome.tried.clone();
     // the correction is on the world side, so it moves the IMU poses the same way it moved the lidar's
     for sample in &mut estimate.poses {
         let correction = correction_at(&outcome.keyframes, sample.time);

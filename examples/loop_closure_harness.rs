@@ -202,6 +202,11 @@ fn solve(cache: &Path, out: &Path) -> Result<()> {
         lines += &format!("{} {:.1} {:.1} {:.3} {:.3}\n", c.from, c.first_ts - t0, c.second_ts - t0, c.fitness, c.rmse_m);
     }
     std::fs::write(out.join("closures.txt"), lines)?;
+    let mut lines = String::new();
+    for c in &report.tried {
+        lines += &format!("{:.1} {:.1} {:.3} {:.3}\n", c.first_ts - t0, c.second_ts - t0, c.fitness, c.rmse_m);
+    }
+    std::fs::write(out.join("pairs.txt"), lines)?;
     let corrected = loop_closure::lidar_trajectory(&estimate);
     for (name, trajectory) in [("before", &raw), ("after", &corrected)] {
         if let Some((distance, at)) = closest_return(trajectory, 20.0) {
