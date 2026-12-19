@@ -209,12 +209,13 @@ struct PostProcessArgs {
     #[arg(long)]
     no_raytrace: bool,
 
-    /// Close loops before anything is appended: AprilTag landmarks (when the
-    /// recording has a colour camera with intrinsics) and point-to-plane ICP
-    /// between revisited places pull the drifting trajectory into shape, and
-    /// the odometry, the tf edge and the map are written from the corrected
-    /// one. Nothing gets a `_corrected` copy. Needs a fresh estimate: strip
-    /// old odometry first. Desktop builds only (the solver is GTSAM).
+    /// Close loops before anything is appended, with the Map Editor's
+    /// loop-closure pipeline: AprilTag PGO when a tag is revisited (the
+    /// recording needs a colour camera with intrinsics), otherwise GSC, then
+    /// point-to-plane ICP between revisited places from that start. The
+    /// odometry, the tf edge and the map are written from the corrected
+    /// trajectory; nothing gets a `_corrected` copy. Needs a fresh estimate:
+    /// strip old odometry first. Desktop builds only.
     #[arg(long)]
     loop_closure: bool,
 
@@ -323,7 +324,7 @@ fn post_process(args: &PostProcessArgs) -> Result<()> {
     let (recording, reclaim, no_odom, dry_run) = (recording.as_path(), *reclaim, *no_odom, *dry_run);
     let (lidar_topic, imu_topic) = (lidar_topic.as_deref(), imu_topic.as_deref());
     let deskew_only = *deskew_only;
-    // Only read by the loop-closure stage, which a build without GTSAM lacks.
+    // Only read by the loop-closure stage, which a build without the feature lacks.
     #[cfg(not(feature = "loop-closure"))]
     let _ = (tag_size, no_tags, no_icp, closure_spacing);
     let urdf = load_urdf(urdf.as_deref())?;
@@ -362,7 +363,7 @@ fn post_process(args: &PostProcessArgs) -> Result<()> {
     #[cfg(not(feature = "loop-closure"))]
     if will_loop_close {
         anyhow::bail!(
-            "this build has no loop closure: it needs GTSAM, which only builds natively. \
+            "this build has no loop closure: it is a desktop feature (the Map Editor's pipeline). \
              Build with `cargo build --features loop-closure` inside `nix develop .#loop-closure`, \
              or run `nix run github:jeff-hykin/lite_record#loop-closure -- post_process --loop-closure ...`."
         );
@@ -506,9 +507,36 @@ fn post_process(args: &PostProcessArgs) -> Result<()> {
                 }
                 let scans = Arc::new(std::sync::atomic::AtomicU64::new(0));
                 let gauge = Gauge::new();
-                let estimate = display.step(&format!("estimating odometry from {lidar} + {imu}"), span, &gauge, || {
-                    lite_record::odometry::estimate(&mapped, &lidar, &imu, &scans, *max_speed, spool.as_mut(), Some(&gauge))
+                // Split at lidar/IMU gaps only when the stretches can be joined again: that takes the seam ICP
+                // (the loop-closure build) and the corrected clouds it registers.
+                let split_at_gaps = cfg!(feature = "loop-closure") && spool.is_some();
+                #[allow(unused_mut)]
+                let mut estimate = display.step(&format!("estimating odometry from {lidar} + {imu}"), span, &gauge, || {
+                    lite_record::odometry::estimate(&mapped, &lidar, &imu, &scans, *max_speed, spool.as_mut(), Some(&gauge), split_at_gaps)
                 })?;
+                if !estimate.gaps.is_empty() {
+                    display.note(format!(
+                        "{} lidar/IMU gap(s) of {} s or more: {}{}",
+                        estimate.gaps.len(),
+                        lite_record::odometry::GAP_SECONDS,
+                        estimate.gaps.iter().map(|gap| format!("{:.2} s at {:.1} s", gap.seconds, gap.at - estimate.poses[0].time)).collect::<Vec<_>>().join(", "),
+                        if split_at_gaps { "; estimated per gap-free stretch" } else { "; estimated straight through (this build cannot join stretches)" }
+                    ));
+                }
+                #[cfg(feature = "loop-closure")]
+                if estimate.stretches.len() > 1 {
+                    let gauge = Gauge::new();
+                    let spool = spool.as_mut().expect("the estimate is only split with a spool");
+                    let seams = display.step(&format!("joining {} stretches at their seams", estimate.stretches.len()), None, &gauge, || {
+                        lite_record::seams::join(&mut estimate, spool)
+                    })?;
+                    for (index, seam) in seams.iter().enumerate() {
+                        display.note(format!(
+                            "seam {}: gap {:.2} s, ICP fitness {:.2}, RMSE {:.3} m, {:.2} m from the first guess",
+                            index + 1, seam.gap_seconds, seam.fitness, seam.rmse_m, seam.shift_from_guess_m
+                        ));
+                    }
+                }
                 display.note(format!(
                     "{} poses, {:.1} m of path, {} scans rejected by the {} m/s cap, first scan reached the recorder {:.3} s after it began",
                     estimate.poses.len(),
@@ -546,8 +574,12 @@ fn post_process(args: &PostProcessArgs) -> Result<()> {
                         None if options.tags => "no colour camera with intrinsics, so no tags".to_string(),
                         None => "tags off".to_string(),
                     };
+                    display.note(format!("start: {} ({})", report.start.kind, report.start.reason));
+                    for note in &report.notes {
+                        display.note(note.clone());
+                    }
                     display.note(format!(
-                        "{} keyframes; {tags}; {} ICP closures; largest correction {:.2} m",
+                        "{} keyframes; {tags}; {} closures in the graph; largest correction {:.2} m",
                         report.keyframes, report.closures_accepted, report.max_shift_m
                     ));
                     estimate

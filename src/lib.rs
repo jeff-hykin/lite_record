@@ -33,6 +33,8 @@ pub mod raytrace;
 pub mod record;
 pub mod restamp;
 pub mod rvl;
+#[cfg(feature = "loop-closure")]
+pub mod seams;
 pub mod sensors;
 pub mod service;
 pub mod storage;

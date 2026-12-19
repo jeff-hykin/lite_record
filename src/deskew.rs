@@ -285,6 +285,29 @@ impl Spool {
         })
     }
 
+    /// A spool at `path`: for a run that keeps the corrected scans to re-run a
+    /// later stage on (the loop-closure harness), rather than appending them.
+    pub fn at(path: &Path) -> Result<Spool> {
+        let file = std::fs::File::create(path).with_context(|| format!("could not open the spool {}", path.display()))?;
+        Ok(Spool { path: path.to_path_buf(), file: BufWriter::with_capacity(1 << 20, file), clouds: 0, bytes: 0, passed_through: 0 })
+    }
+
+    /// A spool written earlier by [`Spool::at`], opened to be read again; it
+    /// stays on disk until [`Spool::discard`] or a drain.
+    pub fn reopen(path: &Path) -> Result<Spool> {
+        let mut reader = BufReader::with_capacity(1 << 20, std::fs::File::open(path).with_context(|| format!("could not open the spool {}", path.display()))?);
+        let (mut clouds, mut bytes) = (0, 0);
+        let mut header = [0u8; 12];
+        while reader.read_exact(&mut header).is_ok() {
+            let length = u32::from_le_bytes(header[8..12].try_into().unwrap()) as u64;
+            std::io::Seek::seek_relative(&mut reader, length as i64)?;
+            clouds += 1;
+            bytes += length;
+        }
+        let file = std::fs::OpenOptions::new().append(true).open(path)?;
+        Ok(Spool { path: path.to_path_buf(), file: BufWriter::with_capacity(1 << 20, file), clouds, bytes, passed_through: 0 })
+    }
+
     /// A spool for something other than corrected scans, named by `suffix`
     /// next to the recording. Same format, same reasons.
     pub fn beside_named(recording: &Path, suffix: &str) -> Result<Spool> {

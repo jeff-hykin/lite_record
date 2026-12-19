@@ -37,6 +37,16 @@ pub const PATH_TOPIC: &str = "/pointlio_path";
 pub const GEOMETRY_KEY: &str = "lite_record.odometry_geometry";
 /// Metres per second, twice a brisk walk.
 pub const HANDHELD_MAX_VELOCITY: f64 = 3.0;
+/// A lidar or IMU silence at least this long (s) is a gap the estimate is split at: the Mid-360 sends a scan every
+/// 0.1 s and IMU at 200 Hz, so this is five lost scans, far past any delivery jitter.
+pub const GAP_SECONDS: f64 = 0.5;
+
+/// Where the lidar or IMU went silent: the last data before it, and for how long (s).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Gap {
+    pub at: f64,
+    pub seconds: f64,
+}
 
 /// `<root frame> <x> <y> <z> <qx> <qy> <qz> <qw>`, the lidar's pose in the frame
 /// the odometry describes.
@@ -143,6 +153,12 @@ pub struct Estimate {
     /// Lidar-in-IMU, from the estimator's configuration: the estimator tracks
     /// the IMU, the tree hangs off the lidar.
     pub lidar_in_imu: Pose,
+    /// The lidar/IMU gaps found while estimating.
+    pub gaps: Vec<Gap>,
+    /// Index ranges into `poses`, one per run of the estimator: one range for the
+    /// whole recording, or one per gap-free stretch when it was split at the
+    /// gaps (each then in its own odom frame until `seams::join` moves them onto one).
+    pub stretches: Vec<std::ops::Range<usize>>,
 }
 
 impl Estimate {
@@ -189,6 +205,7 @@ pub fn estimate(
     max_velocity: f64,
     mut deskew_into: Option<&mut Spool>,
     gauge: Option<&crate::progress::Gauge>,
+    split_at_gaps: bool,
 ) -> Result<Estimate> {
     let config = Config { max_velocity, ..handheld_config() };
     let lidar_frame = first_frame(mapped, lidar_topic)?
@@ -201,7 +218,32 @@ pub fn estimate(
     let mut lio = PointLio::new(config.clone());
     let mut spool_failure = None;
     let mut states = Vec::new();
+    let (mut poses, mut rejected_scans, mut stretches, mut gaps) = (Vec::new(), 0, Vec::new(), Vec::new());
+    let (mut last_scan_end, mut last_imu): (Option<f64>, Option<f64>) = (None, None);
     mcap_input::for_each_package_raw(mapped, &config, 0.0, lidar_topic, imu_topic, |package, raw| {
+        // the longest silence of either sensor since the last package
+        let lidar_gap = last_scan_end.map(|end| (package.cloud_start_time - end, end));
+        let imu_gap = last_imu
+            .into_iter()
+            .chain(package.imus.iter().map(|imu| imu.time))
+            .collect::<Vec<f64>>()
+            .windows(2)
+            .map(|pair| (pair[1] - pair[0], pair[0]))
+            .max_by(|a, b| a.0.total_cmp(&b.0));
+        let silence = lidar_gap.into_iter().chain(imu_gap).max_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((seconds, at)) = silence.filter(|(seconds, _)| *seconds >= GAP_SECONDS) {
+            gaps.push(Gap { at, seconds });
+            // a fresh estimator from here, on its own odom frame: one that coasted through the silence can land metres off
+            if split_at_gaps && !lio.trajectory.is_empty() {
+                let begin = poses.len();
+                poses.append(&mut lio.trajectory);
+                stretches.push(begin..poses.len());
+                rejected_scans += lio.rejected_scans;
+                lio = PointLio::new(config.clone());
+            }
+        }
+        last_scan_end = Some(package.cloud_end_time);
+        last_imu = package.imus.last().map(|imu| imu.time).or(last_imu);
         lio.process(&package);
         let done = scans.fetch_add(1, Ordering::Relaxed) + 1;
         if let Some(gauge) = gauge {
@@ -232,21 +274,31 @@ pub fn estimate(
     if let Some(problem) = spool_failure {
         return Err(problem);
     }
-    if lio.trajectory.is_empty() {
+    let begin = poses.len();
+    poses.append(&mut lio.trajectory);
+    if poses.len() > begin {
+        stretches.push(begin..poses.len());
+    }
+    rejected_scans += lio.rejected_scans;
+    if poses.is_empty() {
         bail!("no poses came out — is {lidar_topic} the lidar and {imu_topic} its imu?");
     }
     let delivery_latency_seconds = mcap_input::log_time_offset(mapped, &config, lidar_topic)
         .map_err(|error| anyhow::anyhow!("{error}"))?
         .unwrap_or(0.0);
-    let path_length_metres =
-        pointlio_rs::metrics::path_length(&pointlio_rs::trajectory::samples_to_traj(&lio.trajectory));
+    let path_length_metres = stretches
+        .iter()
+        .map(|range: &std::ops::Range<usize>| pointlio_rs::metrics::path_length(&pointlio_rs::trajectory::samples_to_traj(&poses[range.clone()])))
+        .sum();
     Ok(Estimate {
-        rejected_scans: lio.rejected_scans,
-        poses: lio.trajectory,
+        rejected_scans,
+        poses,
         delivery_latency_seconds,
         lidar_frame,
         path_length_metres,
         lidar_in_imu,
+        gaps,
+        stretches,
     })
 }
 
@@ -411,6 +463,8 @@ mod tests {
 
     fn estimate_with(poses: Vec<PoseSample>) -> Estimate {
         Estimate {
+            stretches: vec![0..poses.len()],
+            gaps: Vec::new(),
             poses,
             delivery_latency_seconds: 2005.0,
             lidar_frame: "livox_frame".into(),

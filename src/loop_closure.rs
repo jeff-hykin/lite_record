@@ -1,28 +1,27 @@
 //! Loop closure for `post_process`: the estimator's trajectory drifts, a
 //! little per metre, and a walk that comes back to where it started ends with
-//! the same wall twice, some centimetres apart. This stage corrects the
-//! trajectory before anything is appended, so the odometry, the tf edge and
-//! the map the recording ends up carrying are the corrected ones -- there is
-//! no `_corrected` copy of anything.
+//! the same wall twice. This stage corrects the trajectory before anything is
+//! appended, so the odometry, the tf edge and the map the recording ends up
+//! carrying are the corrected ones -- there is no `_corrected` copy of anything.
 //!
-//! The work is icp_stitch's, used as a library: keyframes along the
-//! trajectory, AprilTag landmark factors when the recording has a colour
-//! camera with intrinsics, point-to-plane ICP between revisited keyframes,
-//! and a GTSAM pose-graph solve. What comes back is a rigid correction per
-//! keyframe; every pose between two keyframes gets the interpolated one.
+//! The solve is the Map Editor's loop-closure pipeline (its `mapping` crate,
+//! `mapping::loop_closure`), called as a library: AprilTag PGO when a tag is
+//! revisited, otherwise GSC, then icp_stitch's ICP refinement from that start.
+//! This file only hands it the trajectory, the motion-compensated scans and
+//! the tag glimpses, and applies the per-keyframe correction it returns to
+//! every pose.
 //!
 //! Only the trajectory changes. The motion-compensated clouds are in the
 //! lidar's own frame and are placed through tf, so they need no rewriting.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
+use std::sync::atomic::AtomicBool;
 
-use anyhow::{bail, Context, Result};
-use icp_stitch::apriltags::{filter_glimpses, GlimpseGates};
-use icp_stitch::artifacts::interpolate_correction;
-use icp_stitch::detect::{CameraModel, TagDetector};
-use icp_stitch::memory2::ScanRow;
-use icp_stitch::pgo::{self, OdomPoseRow, Tuning};
-use icp_stitch::se3::{self, Pose3};
+use anyhow::{bail, Result};
+use mapping::apriltag::{CameraModel, DistortionModel, TagDetector};
+use mapping::correct::{correction_at, CorrectOptions};
+use mapping::loop_closure::{ScanSource, StartChoice, TagGlimpse};
+use mapping::tf::Iso;
 
 use crate::deskew::Spool;
 use crate::odometry::{pose_of, Estimate};
@@ -54,9 +53,12 @@ pub struct Report {
     pub detections: usize,
     pub tag_factors: usize,
     pub tags_seen: usize,
+    pub start: StartChoice,
     pub closures_accepted: usize,
+    pub icp_pairs: usize,
     /// The largest translation any keyframe moved by, in metres.
     pub max_shift_m: f64,
+    pub notes: Vec<String>,
 }
 
 /// A colour camera the tags can be seen with: its frames and its intrinsics.
@@ -66,44 +68,18 @@ struct Camera {
     optical_frame: String,
 }
 
-fn pose3_of(pose: &Pose) -> Pose3 {
-    let [x, y, z] = pose.translation;
-    let [qx, qy, qz, qw] = pose.rotation;
-    se3::from_xyzquat(&[x, y, z, qx, qy, qz, qw])
+pub fn iso_of(pose: &Pose) -> Iso {
+    mapping::tf::iso(pose.translation, pose.rotation)
 }
 
-fn pose_of3(pose: &Pose3) -> Pose {
-    Pose { translation: pose.translation, rotation: se3::quaternion_xyzw(pose) }
+pub fn pose_of_iso(iso: &Iso) -> Pose {
+    let (translation, rotation) = mapping::tf::parts(iso);
+    Pose { translation, rotation }
 }
 
-/// The odometry as icp_stitch reads it: one row per pose, IMU in odom.
-fn odometry_rows(estimate: &Estimate) -> Vec<OdomPoseRow> {
-    estimate
-        .poses
-        .iter()
-        .map(|sample| {
-            let pose = pose_of(sample);
-            let [x, y, z] = pose.translation;
-            let [qx, qy, qz, qw] = pose.rotation;
-            [sample.time, x, y, z, qx, qy, qz, qw]
-        })
-        .collect()
-}
-
-/// The rig's linear and angular speed at `ts`, from the poses around it.
-fn speed_at(rows: &[OdomPoseRow], ts: f64) -> (f64, f64) {
-    let after = rows.partition_point(|row| row[0] < ts).min(rows.len() - 1);
-    let before = after.saturating_sub(1);
-    let (a, b) = (&rows[before], &rows[after]);
-    let dt = b[0] - a[0];
-    if dt <= 0.0 {
-        return (-1.0, -1.0);
-    }
-    let moved = ((b[1] - a[1]).powi(2) + (b[2] - a[2]).powi(2) + (b[3] - a[3]).powi(2)).sqrt();
-    let turned = icp_stitch::mat3::norm(&se3::so3_log(
-        &se3::between(&se3::from_xyzquat(&a[1..]), &se3::from_xyzquat(&b[1..])).rotation,
-    ));
-    (moved / dt, turned / dt)
+/// The lidar's trajectory in odom, one sample per estimator pose.
+pub fn lidar_trajectory(estimate: &Estimate) -> Vec<(f64, Iso)> {
+    estimate.poses.iter().map(|sample| (sample.time, iso_of(&estimate.lidar_pose(sample)))).collect()
 }
 
 /// The first colour CompressedImage channel with a CameraInfo beside it.
@@ -140,17 +116,43 @@ fn find_camera(recording: &Recording) -> Result<Option<Camera>> {
         if info.intrinsics[0] <= 0.0 {
             continue;
         }
+        let mut dist = [0.0; 8];
+        for (slot, value) in dist.iter_mut().zip(&info.distortion) {
+            *slot = *value;
+        }
+        let name = info.distortion_model.to_lowercase();
+        let k = info.intrinsics;
         return Ok(Some(Camera {
             image_topic: channel.topic.clone(),
-            model: CameraModel::from_info(&info.intrinsics, &info.distortion, &info.distortion_model),
+            model: CameraModel {
+                fx: k[0],
+                skew: k[1],
+                cx: k[2],
+                fy: k[4],
+                cy: k[5],
+                dist,
+                model: if name == "equidistant" || name == "fisheye" { DistortionModel::Equidistant } else { DistortionModel::Radtan },
+            },
             optical_frame: info.header.frame_id,
         }));
     }
     Ok(None)
 }
 
-/// A CompressedImage's pixels as 8-bit grey, whatever codec it came in.
-fn decode_grey(payload: &[u8]) -> Option<(Vec<u8>, usize, usize, u64)> {
+/// An image message with its log time in front (8 bytes, little-endian), for
+/// frames whose header carries no stamp.
+fn stamped_payload(payload: &[u8], log_time: u64) -> Vec<u8> {
+    let mut out = Vec::with_capacity(payload.len() + 8);
+    out.extend_from_slice(&log_time.to_le_bytes());
+    out.extend_from_slice(payload);
+    out
+}
+
+/// A CompressedImage's pixels as 8-bit grey, whatever codec it came in, and
+/// its stamp in ns (the header's, else the log time `stamped_payload` put in front).
+fn decode_grey(stamped: &[u8]) -> Option<(Vec<u8>, usize, usize, u64)> {
+    let log_time = u64::from_le_bytes(stamped.get(..8)?.try_into().ok()?);
+    let payload = &stamped[8..];
     let mut reader = crate::cdr::CdrReader::new(payload);
     let header = reader.header();
     let format = reader.string().to_ascii_lowercase();
@@ -166,185 +168,179 @@ fn decode_grey(payload: &[u8]) -> Option<(Vec<u8>, usize, usize, u64)> {
     let (width, height) = (image.width, image.height);
     // Rec. 601 luma, the same weights either way round (b and r swap, g stays).
     let luma = |p: &[u8]| ((p[0] as u32 * 77 + p[1] as u32 * 150 + p[2] as u32 * 29) >> 8) as u8;
+    let stamp = match header.stamp_nanos() {
+        0 => log_time,
+        stamp => stamp,
+    };
     let channels = match image.encoding.as_str() {
-        "mono8" => return Some((image.data, width, height, header.stamp_nanos())),
+        "mono8" => return Some((image.data, width, height, stamp)),
         "rgb8" | "bgr8" => 3,
         "rgba8" | "bgra8" => 4,
         _ => return None,
     };
     let grey: Vec<u8> = image.data.chunks_exact(channels).map(luma).collect();
-    Some((grey, width, height, header.stamp_nanos()))
+    Some((grey, width, height, stamp))
 }
 
-/// Where the camera's optical frame sits in the IMU frame the poses describe:
-/// lidar-in-IMU from the estimator, camera-in-lidar from the static tree.
-fn optical_in_imu(tree: &StaticTree, estimate: &Estimate, optical_frame: &str) -> Option<Pose> {
-    let root = tree.root_of(&estimate.lidar_frame)?;
-    let lidar_in_root = tree.pose_in(&root, &estimate.lidar_frame)?;
+/// Where the camera's optical frame sits on the lidar: camera-in-lidar from the static tree.
+fn optical_in_lidar(tree: &StaticTree, lidar_frame: &str, optical_frame: &str) -> Option<Pose> {
+    let root = tree.root_of(lidar_frame)?;
+    let lidar_in_root = tree.pose_in(&root, lidar_frame)?;
     let optical_in_root = tree.pose_in(&root, optical_frame)?;
-    let optical_in_lidar = lidar_in_root.inverse().then(&optical_in_root);
-    Some(estimate.lidar_in_imu.then(&optical_in_lidar))
+    Some(lidar_in_root.inverse().then(&optical_in_root))
 }
 
-/// Corrects `estimate`'s poses in place. `spool` holds the motion-compensated
-/// clouds the ICP closures register; without it (or with `icp` off) only the
-/// tags can pull the trajectory into shape.
-pub fn close_loops(
-    recording: &Recording,
-    estimate: &mut Estimate,
-    spool: Option<&mut Spool>,
-    tree: &StaticTree,
-    options: &Options,
-    gauge: &Gauge,
-) -> Result<Report> {
+/// Every colour frame through the Map Editor's tag detector, each glimpse with
+/// the rig's speed from the trajectory (the motion gate) and the camera's mount
+/// on the lidar. Empty without a colour camera with intrinsics.
+pub fn find_tags(recording: &Recording, estimate: &Estimate, tree: &StaticTree, options: &Options, report: &mut Report, gauge: &Gauge) -> Result<Vec<TagGlimpse>> {
+    let Some(camera) = find_camera(recording)? else {
+        return Ok(Vec::new());
+    };
+    let Some(mount) = optical_in_lidar(tree, &estimate.lidar_frame, &camera.optical_frame) else {
+        bail!(
+            "tf does not place the camera frame {} against the lidar {}, so tags cannot be used; pass --no-tags",
+            camera.optical_frame,
+            estimate.lidar_frame
+        );
+    };
+    let sensor_camera = iso_of(&mount);
+    let trajectory = lidar_trajectory(estimate);
+    report.camera = Some(camera.image_topic.clone());
+    // decoded and searched 64 frames at a time on every core, a detector per thread
+    let detect_batch = |batch: &mut Vec<Vec<u8>>, glimpses: &mut Vec<TagGlimpse>| -> Result<()> {
+        use rayon::prelude::*;
+        let found: Vec<Result<Vec<mapping::apriltag::Detection>>> = batch
+            .par_iter()
+            .map_init(
+                || TagDetector::new(TAG_DICTIONARY),
+                |detector, data| {
+                    let detector = detector.as_mut().map_err(|error| anyhow::anyhow!("{error}"))?;
+                    let Some((grey, width, height, ts)) = decode_grey(data) else {
+                        return Ok(Vec::new());
+                    };
+                    let ts = ts as f64 * 1e-9;
+                    let speed = mapping::loop_closure::speed_at(&trajectory, ts);
+                    detector.detect(ts, &grey, width, height, &camera.model, options.tag_size_m, speed)
+                },
+            )
+            .collect();
+        for detections in found {
+            glimpses.extend(detections?.into_iter().map(|detection| TagGlimpse { detection, sensor_camera }));
+        }
+        batch.clear();
+        Ok(())
+    };
+    let mut glimpses = Vec::new();
+    let mut batch = Vec::new();
+    let channel = recording.channel(&camera.image_topic)?;
+    for message in recording.messages(channel.id, None)? {
+        let message = message?;
+        report.images += 1;
+        gauge.at(message.log_time);
+        batch.push(stamped_payload(&message.data, message.log_time));
+        if batch.len() >= 64 {
+            detect_batch(&mut batch, &mut glimpses)?;
+            gauge.detail(format!("{} frames, {} tag sightings", report.images, glimpses.len()));
+        }
+    }
+    detect_batch(&mut batch, &mut glimpses)?;
+    report.detections = glimpses.len();
+    Ok(glimpses)
+}
+
+/// The spooled motion-compensated scans, each placed by the trajectory at its stamp.
+pub struct SpoolScans<'a> {
+    pub spool: &'a mut Spool,
+    pub trajectory: &'a [(f64, Iso)],
+}
+
+impl ScanSource for SpoolScans<'_> {
+    fn for_each_scan(&mut self, each: &mut dyn FnMut(f64, &Iso, &[[f32; 3]]) -> Result<()>) -> Result<()> {
+        let trajectory = self.trajectory;
+        self.spool.for_each(|log_time, data| {
+            let cloud = crate::cdr::decode_point_cloud2(data)?;
+            let stamp = cloud.header.stamp_nanos();
+            let ts = if stamp == 0 { log_time } else { stamp } as f64 * 1e-9;
+            let Some(pose) = mapping::correct::pose_at(trajectory, ts) else {
+                return Ok(());
+            };
+            let points = crate::heatmap::cloud_points(&cloud)?;
+            each(ts, &pose, &points)
+        })?;
+        Ok(())
+    }
+}
+
+/// The pipeline's settings for post_process: the Map Editor's defaults, with
+/// the command line's switches.
+pub fn pipeline_options(options: &Options) -> CorrectOptions {
+    let mut correct = CorrectOptions::default();
+    correct.use_tags = options.tags;
+    correct.stitch.closure_spacing = options.closure_spacing_m;
+    if !options.icp {
+        // no revisit is ever within reach: the start stands
+        correct.stitch.icp_radius_m = 0.0;
+    }
+    correct
+}
+
+/// Runs the Map Editor's pipeline over the trajectory and scans and corrects
+/// `estimate`'s poses in place.
+pub fn solve(estimate: &mut Estimate, spool: &mut Spool, glimpses: &[TagGlimpse], options: &Options, report: &mut Report, gauge: &Gauge) -> Result<()> {
+    let trajectory = lidar_trajectory(estimate);
+    let correct = pipeline_options(options);
+    let glimpses: &[TagGlimpse] = if options.tags { glimpses } else { &[] };
+    let mut scans = SpoolScans { spool, trajectory: &trajectory };
+    let cancel = AtomicBool::new(false);
+    let outcome = mapping::loop_closure::close_loops(
+        &mut scans,
+        glimpses,
+        &correct,
+        &mut |progress| gauge.detail(format!("{}: {}", progress.stage, progress.note)),
+        &cancel,
+    )?;
+    report.keyframes = outcome.keyframes.len();
+    report.tag_factors = outcome.report.tag_factors;
+    report.tags_seen = outcome.report.markers.len();
+    report.start = outcome.start.clone();
+    report.closures_accepted = outcome.report.loops;
+    report.icp_pairs = outcome.report.icp_pairs;
+    report.max_shift_m = outcome.report.max_shift_m;
+    report.notes = outcome.report.notes.clone();
+    // the correction is on the world side, so it moves the IMU poses the same way it moved the lidar's
+    for sample in &mut estimate.poses {
+        let correction = correction_at(&outcome.keyframes, sample.time);
+        let corrected = correction * iso_of(&pose_of(sample));
+        let rotation = corrected.rotation.to_rotation_matrix();
+        for axis in 0..3 {
+            sample.pos[axis] = corrected.translation.vector[axis];
+        }
+        let velocity = correction.rotation * nalgebra::Vector3::new(sample.vel[0], sample.vel[1], sample.vel[2]);
+        for axis in 0..3 {
+            sample.vel[axis] = velocity[axis];
+        }
+        for row in 0..3 {
+            for col in 0..3 {
+                sample.rot[(row, col)] = rotation[(row, col)];
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Corrects `estimate`'s poses in place: tags from the recording's colour
+/// camera, scans from `spool`.
+pub fn close_loops(recording: &Recording, estimate: &mut Estimate, spool: Option<&mut Spool>, tree: &StaticTree, options: &Options, gauge: &Gauge) -> Result<Report> {
     if estimate.poses.len() < 2 {
         bail!("loop closure needs a trajectory, and the estimate has {} pose(s)", estimate.poses.len());
     }
-    let tuning = Tuning::default();
-    let rows = odometry_rows(estimate);
-    let (_, keyframe_poses, keyframe_times) = pgo::select_keyframes(&rows, &tuning);
-    let mut report = Report { keyframes: keyframe_poses.len(), ..Report::default() };
-    gauge.detail(format!("{} keyframes", report.keyframes));
-
-    // Tags: every colour frame is searched, each detection posed against the
-    // camera model, the glimpses filtered the way icp_stitch filters them, and
-    // the best sighting of each tag per keyframe becomes a landmark factor.
-    let mut best = BTreeMap::new();
-    let mut base_optical = Pose3::identity();
-    if options.tags {
-        match find_camera(recording)? {
-            None => {}
-            Some(camera) => match optical_in_imu(tree, estimate, &camera.optical_frame) {
-                None => bail!(
-                    "tf does not place the camera frame {} against the lidar {}, so tags cannot be used; pass --no-tags",
-                    camera.optical_frame,
-                    estimate.lidar_frame
-                ),
-                Some(placement) => {
-                    base_optical = pose3_of(&placement);
-                    report.camera = Some(camera.image_topic.clone());
-                    let mut detector = TagDetector::new(TAG_DICTIONARY).map_err(anyhow::Error::msg)?;
-                    let mut raw = Vec::new();
-                    let channel = recording.channel(&camera.image_topic)?;
-                    for message in recording.messages(channel.id, None)? {
-                        let message = message?;
-                        report.images += 1;
-                        gauge.at(message.log_time);
-                        let Some((grey, width, height, stamp)) = decode_grey(&message.data) else {
-                            continue;
-                        };
-                        let ts = if stamp == 0 { message.log_time } else { stamp } as f64 * 1e-9;
-                        raw.extend(
-                            detector
-                                .detect(ts, &grey, width, height, &camera.model, options.tag_size_m, speed_at(&rows, ts))
-                                .map_err(anyhow::Error::msg)?,
-                        );
-                        if report.images.is_multiple_of(50) {
-                            gauge.detail(format!("{} keyframes, {} frames, {} tag sightings", report.keyframes, report.images, raw.len()));
-                        }
-                    }
-                    report.detections = raw.len();
-                    let kept = filter_glimpses(&raw, &HashSet::new(), &GlimpseGates::default());
-                    best = pgo::best_factor_per_keyframe_marker(&kept, &keyframe_times);
-                    report.tag_factors = best.len();
-                }
-            },
-        }
-    }
-
-    let (mut graph, values, seen) =
-        pgo::build_tag_graph(&keyframe_poses, &best, &base_optical, &tuning).map_err(anyhow::Error::msg)?;
-    report.tags_seen = seen.len();
-    gauge.detail(format!("{} keyframes, {} tag factors; solving", report.keyframes, report.tag_factors));
-    let mut solved = pgo::solve(&graph, &values, &tuning).map_err(anyhow::Error::msg)?;
-
-    // ICP: the motion-compensated scans, placed by the trajectory as it stands,
-    // registered between keyframes that come back within reach of each other.
-    if options.icp {
-        if let Some(spool) = spool {
-            let mut scans: Vec<ScanRow> = Vec::new();
-            spool.for_each(|log_time, data| {
-                let cloud = crate::cdr::decode_point_cloud2(data)?;
-                let stamp = cloud.header.stamp_nanos();
-                let ts = if stamp == 0 { log_time } else { stamp } as f64 * 1e-9;
-                let points = crate::heatmap::cloud_points(&cloud)?;
-                scans.push(ScanRow { ts, points, intensities: None, frame_id: cloud.header.frame_id.clone() });
-                Ok(())
-            })?;
-            gauge.detail(format!("{} keyframes, {} scans; registering revisits", report.keyframes, scans.len()));
-            let lidar_in_imu = pose3_of(&estimate.lidar_in_imu);
-            let world_points = |scan: &ScanRow| -> Result<Vec<[f64; 3]>, String> {
-                // The scan was taken at one of the odometry's own instants.
-                let index = icp_stitch::artifacts::nearest_index(&keyframe_times, scan.ts);
-                let _ = index;
-                let at = rows.partition_point(|row| row[0] < scan.ts).min(rows.len() - 1);
-                let at = if at > 0 && (rows[at - 1][0] - scan.ts).abs() < (rows[at][0] - scan.ts).abs() { at - 1 } else { at };
-                let lidar_in_world = se3::compose(&se3::from_xyzquat(&rows[at][1..]), &lidar_in_imu);
-                Ok(scan
-                    .points
-                    .iter()
-                    .map(|p| {
-                        let point = [p[0] as f64, p[1] as f64, p[2] as f64];
-                        icp_stitch::mat3::add(
-                            &icp_stitch::mat3::mat_vec(&lidar_in_world.rotation, &point),
-                            &lidar_in_world.translation,
-                        )
-                    })
-                    .collect())
-            };
-            report.closures_accepted = pgo::add_icp_closures(
-                &mut graph,
-                &solved,
-                &scans,
-                &keyframe_poses,
-                &keyframe_times,
-                &world_points,
-                options.closure_spacing_m,
-                &tuning,
-            )
-            .map_err(anyhow::Error::msg)?;
-            if report.closures_accepted > 0 {
-                gauge.detail(format!("{} closures; solving again", report.closures_accepted));
-                solved = pgo::solve(&graph, &solved, &tuning).map_err(anyhow::Error::msg)?;
-            }
-        }
-    }
-
-    // What the solve moved each keyframe by, then every pose gets the
-    // interpolated correction, on the world side: the body offsets below the
-    // IMU are untouched.
-    let corrections: Vec<Pose3> = keyframe_poses
-        .iter()
-        .enumerate()
-        .map(|(index, raw)| {
-            let optimized = solved
-                .pose3(index as u64)
-                .with_context(|| format!("the solve lost keyframe {index}"))?;
-            Ok(se3::compose(&optimized, &se3::inverse(raw)))
-        })
-        .collect::<Result<_>>()?;
-    report.max_shift_m = corrections
-        .iter()
-        .map(|c| icp_stitch::mat3::norm(&c.translation))
-        .fold(0.0, f64::max);
-    for sample in &mut estimate.poses {
-        let correction = interpolate_correction(&keyframe_times, &corrections, sample.time);
-        let corrected = pose_of3(&se3::compose(&correction, &pose3_of(&pose_of(sample))));
-        let rotation = icp_stitch::mat3::mat_from_quat(&[
-            corrected.rotation[3],
-            corrected.rotation[0],
-            corrected.rotation[1],
-            corrected.rotation[2],
-        ]);
-        for (index, value) in corrected.translation.iter().enumerate() {
-            sample.pos[index] = *value;
-        }
-        for (row, values) in rotation.iter().enumerate() {
-            for (col, value) in values.iter().enumerate() {
-                sample.rot[(row, col)] = *value;
-            }
-        }
-    }
+    let Some(spool) = spool else {
+        bail!("loop closure reads the motion-compensated scans, and --no-deskew leaves none");
+    };
+    let mut report = Report::default();
+    let glimpses = if options.tags { find_tags(recording, estimate, tree, options, &mut report, gauge)? } else { Vec::new() };
+    solve(estimate, spool, &glimpses, options, &mut report, gauge)?;
     Ok(report)
 }
 
@@ -353,23 +349,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn poses_round_trip_through_icp_stitch() {
+    fn poses_round_trip_through_the_map_editor() {
         let pose = Pose { translation: [1.0, -2.0, 0.5], rotation: [0.0, 0.0, 0.7071068, 0.7071068] };
-        let back = pose_of3(&pose3_of(&pose));
+        let back = pose_of_iso(&iso_of(&pose));
         for i in 0..3 {
             assert!((back.translation[i] - pose.translation[i]).abs() < 1e-9);
         }
         for i in 0..4 {
             assert!((back.rotation[i] - pose.rotation[i]).abs() < 1e-6, "{back:?}");
         }
-    }
-
-    #[test]
-    fn speed_is_taken_from_the_poses_around_the_instant() {
-        // 1 m/s along x, no turning.
-        let rows: Vec<OdomPoseRow> = (0..10).map(|i| [i as f64, i as f64, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]).collect();
-        let (linear, angular) = speed_at(&rows, 4.5);
-        assert!((linear - 1.0).abs() < 1e-9);
-        assert!(angular.abs() < 1e-9);
     }
 }

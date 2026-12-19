@@ -1,0 +1,200 @@
+//! Re-runs post_process's loop closure offline, from a cache, so the solve can
+//! be iterated on in minutes rather than a full post_process per try.
+//!
+//!   build <recording.mcap> <cache dir>   Point-LIO per gap-free stretch, the seams joined,
+//!                                        the corrected scans spooled, the tags found (read-only
+//!                                        on the recording)
+//!   solve <cache dir> <out dir>          the Map Editor pipeline on the cache, as post_process
+//!                                        calls it; writes before/after top-down PNGs, the
+//!                                        corrected trajectory and the path's closest return
+//!                                        to its start
+//!
+//!   cargo run --release --features loop-closure --example loop_closure_harness -- build ...
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicU64;
+use std::sync::Arc;
+
+use anyhow::{bail, Context, Result};
+use lite_record::deskew::Spool;
+use lite_record::loop_closure::{self, Options};
+use lite_record::odometry::{self, Estimate};
+use lite_record::progress::Gauge;
+use mapping::loop_closure::TagGlimpse;
+use mapping::tf::Iso;
+use pointlio_rs::types::{M3D, V3D};
+use pointlio_rs::PoseSample;
+
+fn options() -> Options {
+    Options { tag_size_m: 0.1, tags: true, icp: true, closure_spacing_m: 2.0 }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Cache {
+    lidar_frame: String,
+    lidar_in_imu: [f64; 7],
+    /// time, x y z, row-major rotation, velocity
+    poses: Vec<(f64, [f64; 3], [f64; 9], [f64; 3])>,
+    stretches: Vec<(usize, usize)>,
+    gaps: Vec<(f64, f64)>,
+    glimpses: Vec<(mapping::apriltag::Detection, [f64; 7])>,
+}
+
+fn seven(pose: &Iso) -> [f64; 7] {
+    let (t, q) = mapping::tf::parts(pose);
+    [t[0], t[1], t[2], q[0], q[1], q[2], q[3]]
+}
+
+fn from_seven(v: &[f64; 7]) -> Iso {
+    mapping::tf::iso([v[0], v[1], v[2]], [v[3], v[4], v[5], v[6]])
+}
+
+fn build(recording: &Path, cache: &Path) -> Result<()> {
+    std::fs::create_dir_all(cache)?;
+    let file = std::fs::File::open(recording)?;
+    let mapped = unsafe { memmap2::Mmap::map(&file)? };
+    let summary = mcap::Summary::read(&mapped)?.context("no summary")?;
+    let (lidar, imu) = odometry::find_lidar_and_imu(&summary).context("no lidar + imu")?;
+    let mut spool = Spool::at(&cache.join("spool.bin"))?;
+    let scans = Arc::new(AtomicU64::new(0));
+    let started = std::time::Instant::now();
+    let mut estimate = odometry::estimate(&mapped, &lidar, &imu, &scans, odometry::HANDHELD_MAX_VELOCITY, Some(&mut spool), None, true)?;
+    eprintln!("estimate: {} poses, {} stretches, gaps {:?}, {:.0}s", estimate.poses.len(), estimate.stretches.len(), estimate.gaps, started.elapsed().as_secs_f64());
+    for (index, seam) in lite_record::seams::join(&mut estimate, &mut spool)?.iter().enumerate() {
+        eprintln!("seam {}: gap {:.2} s, fitness {:.2}, rmse {:.3} m, {:.2} m from the guess", index + 1, seam.gap_seconds, seam.fitness, seam.rmse_m, seam.shift_from_guess_m);
+    }
+    let inspected = lite_record::fixup::inspect(&mapped)?;
+    let tree = lite_record::fixup::plan(&inspected, None).tree;
+    drop(mapped);
+    let opened = lite_record::topics::Recording::open(recording)?;
+    let mut report = loop_closure::Report::default();
+    let glimpses = loop_closure::find_tags(&opened, &estimate, &tree, &options(), &mut report, &Gauge::new())?;
+    eprintln!("tags: {} glimpses in {} frames of {:?}", glimpses.len(), report.images, report.camera);
+    let cache_data = Cache {
+        lidar_frame: estimate.lidar_frame.clone(),
+        lidar_in_imu: seven(&loop_closure::iso_of(&estimate.lidar_in_imu)),
+        poses: estimate
+            .poses
+            .iter()
+            .map(|s| (s.time, [s.pos[0], s.pos[1], s.pos[2]], std::array::from_fn(|i| s.rot[(i / 3, i % 3)]), [s.vel[0], s.vel[1], s.vel[2]]))
+            .collect(),
+        stretches: estimate.stretches.iter().map(|r| (r.start, r.end)).collect(),
+        gaps: estimate.gaps.iter().map(|g| (g.at, g.seconds)).collect(),
+        glimpses: glimpses.iter().map(|g| (g.detection.clone(), seven(&g.sensor_camera))).collect(),
+    };
+    std::fs::write(cache.join("cache.json"), serde_json::to_vec(&cache_data)?)?;
+    eprintln!("cached in {:.0}s", started.elapsed().as_secs_f64());
+    Ok(())
+}
+
+fn load(cache: &Path) -> Result<(Estimate, Vec<TagGlimpse>)> {
+    let data: Cache = serde_json::from_slice(&std::fs::read(cache.join("cache.json"))?)?;
+    let poses = data
+        .poses
+        .iter()
+        .map(|(time, pos, rot, vel)| PoseSample { time: *time, pos: V3D::new(pos[0], pos[1], pos[2]), rot: M3D::from_row_slice(rot), vel: V3D::new(vel[0], vel[1], vel[2]) })
+        .collect();
+    let estimate = Estimate {
+        poses,
+        delivery_latency_seconds: 0.0,
+        lidar_frame: data.lidar_frame,
+        path_length_metres: 0.0,
+        rejected_scans: 0,
+        lidar_in_imu: loop_closure::pose_of_iso(&from_seven(&data.lidar_in_imu)),
+        gaps: data.gaps.iter().map(|(at, seconds)| odometry::Gap { at: *at, seconds: *seconds }).collect(),
+        stretches: data.stretches.iter().map(|(a, b)| *a..*b).collect(),
+    };
+    let glimpses = data.glimpses.into_iter().map(|(detection, mount)| TagGlimpse { detection, sensor_camera: from_seven(&mount) }).collect();
+    Ok((estimate, glimpses))
+}
+
+/// A top-down density render of the scans placed by `trajectory` (lidar poses), 0.15 m cells, the path over it.
+fn render(spool: &mut Spool, trajectory: &[(f64, Iso)], path: &Path) -> Result<()> {
+    const CELL: f64 = 0.15;
+    let mut counts: std::collections::HashMap<(i64, i64), u32> = std::collections::HashMap::new();
+    spool.for_each(|log_time, data| {
+        let cloud = lite_record::cdr::decode_point_cloud2(data)?;
+        let stamp = cloud.header.stamp_nanos();
+        let ts = if stamp == 0 { log_time } else { stamp } as f64 * 1e-9;
+        let Some(pose) = mapping::correct::pose_at(trajectory, ts) else { return Ok(()) };
+        for p in lite_record::heatmap::cloud_points(&cloud)? {
+            let q = pose * nalgebra::Point3::new(p[0] as f64, p[1] as f64, p[2] as f64);
+            // above the walker's feet and below the eaves: walls, not ground or sky
+            let height = q.z - pose.translation.z;
+            if !(-0.8..=2.5).contains(&height) {
+                continue;
+            }
+            *counts.entry(((q.x / CELL).floor() as i64, (q.y / CELL).floor() as i64)).or_default() += 1;
+        }
+        Ok(())
+    })?;
+    let (min_x, max_x) = counts.keys().fold((i64::MAX, i64::MIN), |(a, b), k| (a.min(k.0), b.max(k.0)));
+    let (min_y, max_y) = counts.keys().fold((i64::MAX, i64::MIN), |(a, b), k| (a.min(k.1), b.max(k.1)));
+    let (width, height) = ((max_x - min_x + 1) as usize, (max_y - min_y + 1) as usize);
+    let peak = (*counts.values().max().unwrap_or(&1) as f64).ln_1p();
+    let mut pixels = vec![0u8; width * height * 3];
+    for ((x, y), count) in &counts {
+        let (px, py) = ((x - min_x) as usize, (max_y - y) as usize);
+        let level = ((*count as f64).ln_1p() / peak * 255.0) as u8;
+        let i = (py * width + px) * 3;
+        pixels[i..i + 3].copy_from_slice(&[level, level, level]);
+    }
+    for (index, (_, pose)) in trajectory.iter().enumerate() {
+        let (x, y) = ((pose.translation.x / CELL).floor() as i64, (pose.translation.y / CELL).floor() as i64);
+        if x < min_x || x > max_x || y < min_y || y > max_y {
+            continue;
+        }
+        let f = index as f64 / trajectory.len() as f64;
+        let i = (((max_y - y) as usize) * width + (x - min_x) as usize) * 3;
+        pixels[i..i + 3].copy_from_slice(&[(255.0 * f) as u8, 80, (255.0 * (1.0 - f)) as u8]);
+    }
+    let mut encoder = png::Encoder::new(std::io::BufWriter::new(std::fs::File::create(path)?), width as u32, height as u32);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.write_header()?.write_image_data(&pixels)?;
+    eprintln!("{}: {width}x{height} px, x {:.1}..{:.1} m, y {:.1}..{:.1} m", path.display(), min_x as f64 * CELL, max_x as f64 * CELL, min_y as f64 * CELL, max_y as f64 * CELL);
+    Ok(())
+}
+
+/// The path's closest return to where it started, once it has been at least `away_m` from there.
+fn closest_return(trajectory: &[(f64, Iso)], away_m: f64) -> Option<(f64, f64)> {
+    let start = trajectory.first()?.1.translation.vector;
+    let left = trajectory.iter().position(|(_, p)| (p.translation.vector - start).norm() > away_m)?;
+    trajectory[left..].iter().map(|(t, p)| ((p.translation.vector - start).norm(), *t - trajectory[0].0)).min_by(|a, b| a.0.total_cmp(&b.0))
+}
+
+fn solve(cache: &Path, out: &Path) -> Result<()> {
+    std::fs::create_dir_all(out)?;
+    let (mut estimate, glimpses) = load(cache)?;
+    let mut spool = Spool::reopen(&cache.join("spool.bin"))?;
+    let raw = loop_closure::lidar_trajectory(&estimate);
+    if !out.join("before.png").exists() {
+        render(&mut spool, &raw, &out.join("before.png"))?;
+    }
+    let started = std::time::Instant::now();
+    let mut report = loop_closure::Report::default();
+    loop_closure::solve(&mut estimate, &mut spool, &glimpses, &options(), &mut report, &Gauge::new())?;
+    eprintln!("solve: {:.0}s", started.elapsed().as_secs_f64());
+    eprintln!("start: {} ({})", report.start.kind, report.start.reason);
+    for note in &report.notes {
+        eprintln!("  {note}");
+    }
+    eprintln!("{} keyframes, {} tag factors, {} closures, largest correction {:.2} m", report.keyframes, report.tag_factors, report.closures_accepted, report.max_shift_m);
+    let corrected = loop_closure::lidar_trajectory(&estimate);
+    for (name, trajectory) in [("before", &raw), ("after", &corrected)] {
+        if let Some((distance, at)) = closest_return(trajectory, 20.0) {
+            eprintln!("{name}: closest return to the start {distance:.2} m (at {at:.0} s)");
+        }
+    }
+    odometry::write_tum(&estimate, &out.join("corrected.tum"))?;
+    render(&mut spool, &corrected, &out.join("after.png"))?;
+    Ok(())
+}
+
+fn main() -> Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["build", recording, cache] => build(&PathBuf::from(recording), &PathBuf::from(cache)),
+        ["solve", cache, out] => solve(&PathBuf::from(cache), &PathBuf::from(out)),
+        _ => bail!("usage: loop_closure_harness build <recording.mcap> <cache dir> | solve <cache dir> <out dir>"),
+    }
+}

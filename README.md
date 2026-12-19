@@ -372,24 +372,38 @@ the file as it is read, which is the operating system's memory to reclaim, not t
 ### Loop closure
 
 Point-LIO drifts a little per metre, so a walk that returns to its start ends with the same
-wall twice, some centimetres apart. `post_process --loop-closure` corrects that before anything
-is appended: it runs icp_stitch's pose-graph solve over keyframes along the trajectory — AprilTag
-landmark factors when the recording has a colour camera with intrinsics (`--tag-size` is the tag's
-side in metres, `--no-tags` skips them), and point-to-plane ICP between revisited keyframes
-(`--no-icp` skips those) — and applies the interpolated correction to every pose. What the
-recording then carries as `/pointlio_odometry`, as the `odom -> <body>` tf edge and as the map is
-the corrected trajectory; nothing gets a `_corrected` copy. The motion-compensated clouds are in
-the lidar's own frame and place through tf, so they are untouched.
+wall twice. `post_process --loop-closure` corrects that before anything is appended, with the
+Map Editor's loop-closure pipeline (`mapping::loop_closure` in dimensionalOS/dim-map-editor,
+used as a library):
+
+- **Start.** AprilTag PGO when some tag is seen again at least 60 s after it was left (the
+  recording needs a colour camera with intrinsics; `--tag-size` is the tag's side in metres,
+  `--no-tags` skips them). Otherwise GSC (dimos's gsc_pgo, in process, its default config:
+  scan-context place recognition and ICP-verified closures).
+- **Refinement.** icp_stitch's ICP stage from that start: point-to-plane ICP between revisited
+  keyframes (`--no-icp` skips it, `--closure-spacing` thins the pairs), the whole graph
+  re-solved.
+
+The run says which start it took and why, then applies the interpolated correction to every
+pose. What the recording then carries as `/pointlio_odometry`, as the `odom -> <body>` tf edge
+and as the map is the corrected trajectory; nothing gets a `_corrected` copy. The
+motion-compensated clouds are in the lidar's own frame and place through tf, so they are
+untouched.
+
+**Gaps.** Where the lidar or IMU went silent for 0.5 s or more, Point-LIO is run afresh on each
+gap-free stretch (one that coasts through a silence can land metres off), and each stretch is
+moved onto the one before by ICP of the 20 s of clouds either side of the seam (`seams.rs`),
+before the loop closure. A recording with no gaps is estimated in one run, as before.
 
 It needs a fresh estimate. A recording that already carries odometry has to have it stripped
 first (`dtk data topic delete <file> /pointlio_odometry /pointlio_lidar /global_map --force`, then
 `mcap_edit --drop-tf-edge odom:<body>`), because appending cannot replace.
 
-The solver is GTSAM, which only builds natively, so this is a desktop feature: it is in the
-`loop-closure` cargo feature, built by `cargo build --features loop-closure` inside
-`nix develop .#loop-closure` (which provides GTSAM), or run straight from the flake with
-`nix run github:jeff-hykin/lite_record#loop-closure -- post_process --loop-closure <file.mcap>`.
-The Pi's cross-built binary and the plain release binaries do not have it, and say so.
+This is a desktop feature, the `loop-closure` cargo feature: `cargo build --features
+loop-closure` (inside `nix develop .#loop-closure`), or `nix build .#loop-closure`. The Map
+Editor's repository is private, so cargo fetches it over ssh and the flake takes it as its
+`dim-map-editor` input (`git+ssh`, your own ssh key). The Pi's cross-built binary and the plain
+release binaries do not have it, and say so; they estimate straight through gaps.
 
 ### The command line
 
