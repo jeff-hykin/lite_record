@@ -3,11 +3,11 @@
     "dim-map-editor": {
       "flake": false,
       "locked": {
-        "lastModified": 1797641904,
-        "narHash": "sha256-emMUXgLia764jBDOhWpV+EUumWNK22Agf5ctR4KVQl0=",
+        "lastModified": 1797648731,
+        "narHash": "sha256-928ipXECg25KfAj55DPKWOqspyVG9TzYcPhaWfBSQpM=",
         "ref": "jeff/feat/loop_closure_pipeline",
-        "rev": "3911a7753a37fcef47143e8644da24ced751f37c",
-        "revCount": 247,
+        "rev": "b8ae072e71ac81beb3152c518fcad2e715923d84",
+        "revCount": 255,
         "type": "git",
         "url": "ssh://git@github.com/dimensionalOS/dim-map-editor"
       },

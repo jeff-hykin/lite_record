@@ -67,7 +67,7 @@ pointlio_rs = { path = "vendor/pointlio_rs" }
 voxel_ray_tracing = { path = "vendor/voxel_ray_tracing" }
 # The Map Editor's loop-closure pipeline, as a library (dimensionalOS/dim-map-editor
 # is private: cargo fetches it over ssh, nix through the flake's dim-map-editor input).
-mapping = { git = "ssh://git@github.com/dimensionalOS/dim-map-editor.git", rev = "3911a7753a37fcef47143e8644da24ced751f37c", optional = true }
+mapping = { git = "ssh://git@github.com/dimensionalOS/dim-map-editor.git", rev = "b8ae072e71ac81beb3152c518fcad2e715923d84", optional = true }
 # The Map Editor's pose type, for the seams and the corrections.
 nalgebra = { version = "0.33", optional = true }
 quick-xml = "0.37"

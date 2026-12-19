@@ -1538,6 +1538,7 @@ dependencies = [
 [[package]]
 name = "dimos-recording"
 version = "0.1.0"
+source = "git+ssh://git@github.com/dimensionalOS/dim-map-editor.git?rev=b8ae072e71ac81beb3152c518fcad2e715923d84#b8ae072e71ac81beb3152c518fcad2e715923d84"
 dependencies = [
  "anyhow",
  "lz4_flex 0.11.6",
@@ -3746,6 +3747,7 @@ dependencies = [
 [[package]]
 name = "mapping"
 version = "0.1.0"
+source = "git+ssh://git@github.com/dimensionalOS/dim-map-editor.git?rev=b8ae072e71ac81beb3152c518fcad2e715923d84#b8ae072e71ac81beb3152c518fcad2e715923d84"
 dependencies = [
  "ahash",
  "anyhow",
