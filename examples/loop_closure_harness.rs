@@ -60,15 +60,15 @@ fn build(recording: &Path, cache: &Path) -> Result<()> {
     let started = std::time::Instant::now();
     let mut estimate = odometry::estimate(&mapped, &lidar, &imu, &scans, odometry::HANDHELD_MAX_VELOCITY, Some(&mut spool), None, true)?;
     eprintln!("estimate: {} poses, {} stretches, gaps {:?}, {:.0}s", estimate.poses.len(), estimate.stretches.len(), estimate.gaps, started.elapsed().as_secs_f64());
-    for (index, seam) in lite_record::seams::join(&mut estimate, &mut spool)?.iter().enumerate() {
-        eprintln!("seam {}: gap {:.2} s, fitness {:.2}, rmse {:.3} m, {:.2} m from the guess", index + 1, seam.gap_seconds, seam.fitness, seam.rmse_m, seam.shift_from_guess_m);
-    }
+    // cached unjoined (each stretch in its own frame): solve joins them, so the seam stage is iterated on too
+    let mut joined = Estimate { poses: estimate.poses.clone(), gaps: estimate.gaps.clone(), stretches: estimate.stretches.clone(), lidar_frame: estimate.lidar_frame.clone(), ..estimate_shell(&estimate) };
+    lite_record::seams::join(&mut joined, &mut spool)?;
     let inspected = lite_record::fixup::inspect(&mapped)?;
     let tree = lite_record::fixup::plan(&inspected, None).tree;
     drop(mapped);
     let opened = lite_record::topics::Recording::open(recording)?;
     let mut report = loop_closure::Report::default();
-    let glimpses = loop_closure::find_tags(&opened, &estimate, &tree, &options(), &mut report, &Gauge::new())?;
+    let glimpses = loop_closure::find_tags(&opened, &joined, &tree, &options(), &mut report, &Gauge::new())?;
     eprintln!("tags: {} glimpses in {} frames of {:?}", glimpses.len(), report.images, report.camera);
     let cache_data = Cache {
         lidar_frame: estimate.lidar_frame.clone(),
@@ -85,6 +85,20 @@ fn build(recording: &Path, cache: &Path) -> Result<()> {
     std::fs::write(cache.join("cache.json"), serde_json::to_vec(&cache_data)?)?;
     eprintln!("cached in {:.0}s", started.elapsed().as_secs_f64());
     Ok(())
+}
+
+fn estimate_shell(estimate: &Estimate) -> Estimate {
+    Estimate { poses: Vec::new(), delivery_latency_seconds: 0.0, lidar_frame: estimate.lidar_frame.clone(), path_length_metres: 0.0, rejected_scans: 0, lidar_in_imu: estimate.lidar_in_imu, gaps: Vec::new(), stretches: Vec::new() }
+}
+
+/// The cached estimate with its stretches joined at their seams (as post_process does before the loop closure).
+fn load_joined(cache: &Path) -> Result<(Estimate, Vec<TagGlimpse>)> {
+    let (mut estimate, glimpses) = load(cache)?;
+    let mut spool = Spool::reopen(&cache.join("spool.bin"))?;
+    for (index, seam) in lite_record::seams::join(&mut estimate, &mut spool)?.iter().enumerate() {
+        eprintln!("seam {}: gap {:.2} s, fitness {:.2}, rmse {:.3} m, {:.2} m from the guess", index + 1, seam.gap_seconds, seam.fitness, seam.rmse_m, seam.shift_from_guess_m);
+    }
+    Ok((estimate, glimpses))
 }
 
 fn load(cache: &Path) -> Result<(Estimate, Vec<TagGlimpse>)> {
@@ -181,7 +195,7 @@ fn closest_return(trajectory: &[(f64, Iso)], away_m: f64) -> Option<(f64, f64)> 
 
 fn solve(cache: &Path, out: &Path) -> Result<()> {
     std::fs::create_dir_all(out)?;
-    let (mut estimate, glimpses) = load(cache)?;
+    let (mut estimate, glimpses) = load_joined(cache)?;
     let mut spool = Spool::reopen(&cache.join("spool.bin"))?;
     let raw = loop_closure::lidar_trajectory(&estimate);
     if !out.join("before.png").exists() {
@@ -250,7 +264,7 @@ fn rerender(cache: &Path, tum: &Path, out: &Path) -> Result<()> {
 /// coarse to fine from the relative pose `tum` gives them; prints the result and writes a top-down overlay
 /// (target white, source red before, green after).
 fn pair(cache: &Path, tum: &Path, t1: f64, t2: f64, half: f64, out: &Path) -> Result<()> {
-    let (estimate, _) = load(cache)?;
+    let (estimate, _) = load_joined(cache)?;
     let raw = loop_closure::lidar_trajectory(&estimate);
     let t0 = raw[0].0;
     let text = std::fs::read_to_string(tum)?;
@@ -333,7 +347,7 @@ fn main() -> Result<()> {
         ["render", cache, tum, out] => rerender(&PathBuf::from(cache), &PathBuf::from(tum), &PathBuf::from(out)),
         ["render-passes", cache, tum, out, a0, a1, b0, b1] => {
             let f = |x: &str| x.parse::<f64>().unwrap();
-            let (mut estimate, _) = load(&PathBuf::from(cache))?;
+            let (mut estimate, _) = load_joined(&PathBuf::from(cache))?;
             if *tum != "raw" {
                 let text = std::fs::read_to_string(tum)?;
                 for (sample, line) in estimate.poses.iter_mut().zip(text.lines()) {
@@ -352,7 +366,7 @@ fn main() -> Result<()> {
         }
         ["pair", cache, tum, t1, t2, half, out] => pair(&PathBuf::from(cache), &PathBuf::from(tum), t1.parse()?, t2.parse()?, half.parse()?, &PathBuf::from(out)),
         ["render-raw", cache, out] => {
-            let (estimate, _) = load(&PathBuf::from(cache))?;
+            let (estimate, _) = load_joined(&PathBuf::from(cache))?;
             let mut spool = Spool::reopen(&PathBuf::from(cache).join("spool.bin"))?;
             render(&mut spool, &loop_closure::lidar_trajectory(&estimate), &PathBuf::from(out))
         }

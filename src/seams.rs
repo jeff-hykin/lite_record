@@ -6,7 +6,8 @@
 //! of clouds either side of the seam, a 0.3 m voxel, normals from 3 voxels
 //! around, point-to-plane ICP at 15, 5 and 2 voxels' reach (60 iterations
 //! each), from a first guess that the stretch starts where the last one ended,
-//! heading the same way (yaw only: both frames are gravity-aligned).
+//! carried on at its last velocity through the gap (constant velocity), heading
+//! the same way (yaw only: both frames are gravity-aligned).
 //!
 //! The ICP is the Map Editor's (icp_stitch's Open3D-semantics point-to-plane, `mapping::stitch`).
 
@@ -48,13 +49,17 @@ pub fn yaw_only(pose: &Iso) -> Iso {
 
 /// The moves that put each stretch onto the one before (stretch 0 stays), from
 /// each stretch's clouds in its own frame: `clouds[k]` = (start window, end
-/// window) points, `ends[k]` = (first pose, last pose).
-pub fn seam_moves(windows: &[(Vec<[f64; 3]>, Vec<[f64; 3]>)], ends: &[(Iso, Iso)], gaps: &[f64]) -> (Vec<Iso>, Vec<Seam>) {
+/// window) points, `ends[k]` = (first pose, last pose), `velocities[k]` = the
+/// stretch's world velocity at its last pose (m/s, its own frame).
+pub fn seam_moves(windows: &[(Vec<[f64; 3]>, Vec<[f64; 3]>)], ends: &[(Iso, Iso)], velocities: &[Vector3<f64>], gaps: &[f64]) -> (Vec<Iso>, Vec<Seam>) {
     let mut moves = vec![Iso::identity()];
     let mut seams = Vec::new();
     for k in 1..windows.len() {
         let previous = moves[k - 1];
-        let guess = yaw_only(&(previous * ends[k - 1].1 * ends[k].0.inverse()));
+        // where the last stretch would have been when this one began, had it carried on at its last velocity
+        let gap = gaps.get(k - 1).copied().filter(|g| g.is_finite()).unwrap_or(0.0);
+        let carried = Iso::from_parts(nalgebra::Translation3::from(velocities[k - 1] * gap), UnitQuaternion::identity()) * ends[k - 1].1;
+        let guess = yaw_only(&(previous * carried * ends[k].0.inverse()));
         let target_points: Vec<[f64; 3]> = windows[k - 1]
             .1
             .iter()
@@ -133,8 +138,12 @@ pub fn join(estimate: &mut Estimate, spool: &mut Spool) -> Result<Vec<Seam>> {
         Ok(())
     })?;
     let ends: Vec<(Iso, Iso)> = stretches.iter().map(|range| (imu[range.start].1, imu[range.end - 1].1)).collect();
+    let velocities: Vec<Vector3<f64>> = stretches.iter().map(|range| {
+        let v = estimate.poses[range.end - 1].vel;
+        Vector3::new(v[0], v[1], v[2])
+    }).collect();
     let gaps: Vec<f64> = (1..spans.len()).map(|k| spans[k].0 - spans[k - 1].1).collect();
-    let (moves, seams) = seam_moves(&windows, &ends, &gaps);
+    let (moves, seams) = seam_moves(&windows, &ends, &velocities, &gaps);
     for (range, moved) in stretches.iter().zip(&moves) {
         for sample in &mut estimate.poses[range.clone()] {
             let pose = moved * iso_of(&pose_of(sample));
@@ -197,7 +206,7 @@ mod tests {
         let end_first = Iso::translation(10.0, 0.0, 1.0);
         let start_second = truth.inverse() * Iso::translation(10.4, 0.1, 1.0);
         let windows = vec![(Vec::new(), world.clone()), (local, Vec::new())];
-        let (moves, seams) = seam_moves(&windows, &[(Iso::identity(), end_first), (start_second, start_second)], &[0.8]);
+        let (moves, seams) = seam_moves(&windows, &[(Iso::identity(), end_first), (start_second, start_second)], &[Vector3::new(0.5, 0.0, 0.0), Vector3::zeros()], &[0.8]);
         assert_eq!(seams.len(), 1);
         assert!(seams[0].fitness > 0.9, "{seams:?}");
         assert!((moves[1].translation.vector - truth.translation.vector).norm() < 0.05, "{:?} vs {:?}", moves[1], truth);
@@ -206,7 +215,7 @@ mod tests {
 
     #[test]
     fn one_stretch_needs_no_seam() {
-        let (moves, seams) = seam_moves(&[(Vec::new(), Vec::new())], &[(Iso::identity(), Iso::identity())], &[]);
+        let (moves, seams) = seam_moves(&[(Vec::new(), Vec::new())], &[(Iso::identity(), Iso::identity())], &[Vector3::zeros()], &[]);
         assert_eq!(moves.len(), 1);
         assert!(seams.is_empty());
     }
