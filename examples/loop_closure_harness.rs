@@ -26,7 +26,9 @@ use pointlio_rs::types::{M3D, V3D};
 use pointlio_rs::PoseSample;
 
 fn options() -> Options {
-    Options { tag_size_m: 0.1, tags: true, icp: true, closure_spacing_m: 2.0 }
+    // LC_MANUAL=<manual_edges.json>: post_process's --manual-edges
+    let manual_edges = std::env::var("LC_MANUAL").ok().map(|path| serde_json::from_slice(&std::fs::read(path).expect("LC_MANUAL")).expect("manual edges json")).unwrap_or_default();
+    Options { tag_size_m: 0.1, tags: true, icp: true, closure_spacing_m: 2.0, manual_edges }
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]

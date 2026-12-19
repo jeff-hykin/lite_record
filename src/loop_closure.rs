@@ -39,6 +39,8 @@ pub struct Options {
     pub icp: bool,
     /// Metres of path each ICP candidate pair claims (icp_stitch's default is 2).
     pub closure_spacing_m: f64,
+    /// Loops placed by hand (TEMP): the Map Editor's `ManualEdge` list, from `--manual-edges <file.json>`.
+    pub manual_edges: Vec<mapping::loop_closure::ManualEdge>,
 }
 
 /// The tag dictionary the rigs carry.
@@ -280,6 +282,7 @@ pub fn pipeline_options(options: &Options) -> CorrectOptions {
     let mut correct = CorrectOptions::default();
     correct.use_tags = options.tags;
     correct.stitch.closure_spacing = options.closure_spacing_m;
+    correct.manual_edges = options.manual_edges.clone();
     if !options.icp {
         // no revisit is ever within reach: the start stands
         correct.stitch.icp_radius_m = 0.0;
