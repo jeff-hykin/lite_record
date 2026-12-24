@@ -62,7 +62,8 @@
                     # rather than produced at eval time: import-from-derivation would make
                     # every evaluation -- `nix flake show` included -- wait on a build.
                     # Regenerate after any Cargo.lock change with
-                    #   nix run github:nix-community/crate2nix -- generate -f ./Cargo.toml -o Cargo.nix
+                    #   nix run --inputs-from . nixpkgs#crate2nix -- generate -f ./Cargo.toml -o Cargo.nix
+                    # (run/check_cargo_nix, which run/build runs first, fails while it is stale)
                     #
                     # Cross works by handing this the CROSS pkgs rather than by exporting
                     # CC_<triple>/CXX_<triple>/AR_<triple> by hand: a cross stdenv already

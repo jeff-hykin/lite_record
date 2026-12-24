@@ -2,6 +2,9 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+
+# a stale Cargo.nix fails here in seconds instead of after nix builds every dependency
+./run/check_cargo_nix
 DIST="dist"
 mkdir -p "$DIST"
 

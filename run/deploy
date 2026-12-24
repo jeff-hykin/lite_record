@@ -3,6 +3,9 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
+# a stale Cargo.nix fails here in seconds instead of after nix builds every dependency
+./run/check_cargo_nix
+
 # dimpi5 over tailscale. The address is the tailnet one on purpose: the LAN
 # address moves whenever the Pi changes wifi, and the name only resolves for
 # whoever has its host key.

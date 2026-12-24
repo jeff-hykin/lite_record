@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Cargo.nix (crate2nix) is generated from Cargo.toml and Cargo.lock. A stale one only fails once nix reaches this crate,
+# after building every dependency; this regenerates it in place, compares, and puts the committed one back, in seconds.
+# run/build and run/deploy run it first.
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+# the crate2nix the flake's nixpkgs has (the version Cargo.nix's header names)
+regenerate=(nix run --inputs-from . nixpkgs#crate2nix -- generate -f ./Cargo.toml -o Cargo.nix)
+saved="$(mktemp -d)"
+generated=(Cargo.nix crate-hashes.json)
+cp "${generated[@]}" "$saved/"
+restore() { for file in "${generated[@]}"; do cp "$saved/$file" .; done; rm -rf "$saved"; }
+trap restore EXIT
+# (crate2nix runs cargo metadata --locked: a Cargo.lock behind Cargo.toml fails it)
+if ! "${regenerate[@]}" > /dev/null; then
+    echo "crate2nix failed (is Cargo.lock out of date with Cargo.toml? \`cargo update --workspace\` brings it up)" >&2
+    exit 1
+fi
+for file in "${generated[@]}"; do
+    if ! cmp -s "$file" "$saved/$file"; then
+        echo "$file is stale (Cargo.toml or Cargo.lock changed): run \`${regenerate[*]}\` and commit Cargo.nix and crate-hashes.json" >&2
+        exit 1
+    fi
+done

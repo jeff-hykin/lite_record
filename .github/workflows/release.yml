@@ -20,6 +20,8 @@ jobs:
             - uses: DeterminateSystems/nix-installer-action@main
             - uses: DeterminateSystems/magic-nix-cache-action@main
             # RealSense (RSUSB, no kernel patches) + livox
+            # a stale Cargo.nix fails here in seconds instead of hours into the build
+            - run: ./run/check_cargo_nix
             - run: nix build .#linux-x86 --print-build-logs
             - name: take the binary and the store paths it needs at runtime
               run: |
@@ -40,6 +42,8 @@ jobs:
             - uses: DeterminateSystems/nix-installer-action@main
             - uses: DeterminateSystems/magic-nix-cache-action@main
             # every camera in one binary, so unplugging a sensor is not a rebuild
+            # a stale Cargo.nix fails here in seconds instead of hours into the build
+            - run: ./run/check_cargo_nix
             - run: nix build .#linux-arm64 --print-build-logs
             - name: take the binary and the store paths it needs at runtime
               run: |
